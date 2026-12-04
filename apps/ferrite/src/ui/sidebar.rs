@@ -1621,9 +1621,10 @@ impl RustCord {
                 continue;
             }
             let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
+            let hovered = resp.hovered() || ui.rect_contains_pointer(rect);
             let bg = if selected {
                 t.bg_selected
-            } else if resp.hovered() {
+            } else if hovered {
                 t.bg_hover
             } else {
                 Color32::TRANSPARENT
@@ -1633,15 +1634,15 @@ impl RustCord {
             ui.painter().rect_filled(inner, 8.0, bg);
             let av = Rect::from_center_size(pos2(inner.left() + 24.0, inner.center().y), vec2(32.0, 32.0));
             // Animated avatars and decorations play while the row is hovered.
-            let avatar = recipient.map(|u| super::avatar_uri(u, 64, resp.hovered())).or(avatar);
+            let avatar = recipient.map(|u| super::avatar_uri(u, 64, hovered)).or(avatar);
             paint_avatar(ui, av, avatar, &name);
-            if let Some(deco) = recipient.and_then(|u| super::decoration_uri(u, resp.hovered())) {
+            if let Some(deco) = recipient.and_then(|u| super::decoration_uri(u, hovered)) {
                 egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
             }
             if let Some(u) = recipient {
                 let ring = if selected {
                     super::blend_over(t.bg_secondary, t.bg_selected)
-                } else if resp.hovered() {
+                } else if hovered {
                     super::blend_over(t.bg_secondary, t.bg_hover)
                 } else {
                     t.bg_secondary
@@ -1650,14 +1651,14 @@ impl RustCord {
             }
             // Discord: 16 px medium at 52 px (12 past the avatar), white when
             // hovered, selected or unread.
-            let fg = if selected || unread || resp.hovered() { t.header_primary } else { t.text_muted };
+            let fg = if selected || unread || hovered { t.header_primary } else { t.text_muted };
             // Discord's "👋 Wave" on a new DM with a friend: a small secondary
             // button 5 px from the row's end, in place of the ✕.
             let wave = mentions == 0 && self.dm_row_wave(c);
             let wave_w = if wave { 24.0 + 14.0 * 1.15 + 2.0 + ui.painter().layout_no_wrap("  Wave".into(), crate::style::medium(14.0), Color32::WHITE).size().x } else { 0.0 };
             let right_pad = if wave {
                 5.0 + wave_w + 4.0
-            } else if mentions > 0 || is_pinned || selected || resp.hovered() {
+            } else if mentions > 0 || is_pinned || selected || hovered {
                 30.0
             } else {
                 4.0
@@ -1675,13 +1676,13 @@ impl RustCord {
                 None => painter.text(name_pos, Align2::LEFT_CENTER, &name, name_font, fg),
             };
             if let Some(u) = recipient {
-                let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(name_rect.right()));
+                let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, hovered, selected, Some(name_rect.right()));
                 ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
             }
             // Discord: hovering a DM (or having it open) swaps the pin / badge
             // slot for a small x that closes the DM (it stays in your history).
             let close_slot = Rect::from_center_size(pos2(inner.right() - 16.0, inner.center().y), vec2(24.0, 24.0));
-            let closable = mentions == 0 && (ui.rect_contains_pointer(rect) || selected);
+            let closable = mentions == 0 && (hovered || selected);
             if wave {
                 let b = Rect::from_min_size(pos2(inner.right() - 5.0 - wave_w, inner.center().y - 16.0), vec2(wave_w, 32.0));
                 let br = ui.interact(b, egui::Id::new(("dm_wave", id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1698,7 +1699,7 @@ impl RustCord {
                     close_dm = Some((id, selected));
                 }
             } else if is_pinned && mentions == 0 {
-                let c = if resp.hovered() { t.header_primary } else { t.interactive_normal };
+                let c = if hovered { t.header_primary } else { t.interactive_normal };
                 ui.painter().text(pos2(inner.right() - 16.0, inner.center().y), Align2::CENTER_CENTER, icon::PIN, icon_font(14.0), c);
             }
             let mut x = name_rect.right() + 6.0;
@@ -1878,7 +1879,8 @@ impl RustCord {
         let palette = me.as_ref().and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
         let plated = me.as_ref().is_some_and(|m| m.nameplate_url().is_some());
         if let Some(me) = &me {
-            super::paint_nameplate(ui, row, 8.0, me, super::Plate::Account, resp.hovered(), false, None);
+            let plate_hovered = resp.hovered() || ui.rect_contains_pointer(row);
+            super::paint_nameplate(ui, row, 8.0, me, super::Plate::Account, plate_hovered, false, None);
         }
         // Hover: the nameplate's colour at 20 % over a plate, else Discord's mod overlay.
         let plate_hover = palette.map(|c| crate::style::rgba(c.r(), c.g(), c.b(), 0x33));

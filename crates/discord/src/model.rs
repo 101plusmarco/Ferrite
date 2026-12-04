@@ -457,6 +457,13 @@ impl User {
         Some(format!("https://cdn.discordapp.com/assets/collectibles/{asset}static.png"))
     }
 
+    /// animated apng of the user's nameplate, if they have one.
+    pub fn nameplate_animated_url(&self) -> Option<String> {
+        let np = self.collectibles.as_ref()?.nameplate.as_ref().filter(|n| !n.asset.is_empty())?;
+        let asset = if np.asset.ends_with('/') { np.asset.clone() } else { format!("{}/", np.asset) };
+        Some(format!("https://cdn.discordapp.com/assets/collectibles/{asset}img.png"))
+    }
+
     /// The nameplate's palette colour (Discord's dark-theme background, 0xRRGGBB):
     /// the tint behind the picture and the plated buttons' hover.
     pub fn nameplate_color(&self) -> Option<u32> {

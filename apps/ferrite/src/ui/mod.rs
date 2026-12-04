@@ -1385,10 +1385,17 @@ pub fn paint_nameplate(ui: &Ui, rect: Rect, rounding: f32, user: &discord::model
 /// only after drawing it (put them in a slot reserved beforehand).
 pub fn nameplate_shapes(ui: &Ui, rect: Rect, rounding: f32, user: &discord::model::User, place: Plate, hovered: bool, selected: bool, name_right: Option<f32>) -> Vec<egui::Shape> {
     let mut out = Vec::new();
-    let Some(url) = user.nameplate_url() else { return out };
+    if place == Plate::Channel && !hovered && !selected {
+        return out;
+    }
+    let Some(still_url) = user.nameplate_url() else { return out };
     if !ui.is_rect_visible(rect) {
         return out;
     }
+    let play = animating() && (hovered || selected);
+    let anim_url = play
+        .then(|| user.nameplate_animated_url().and_then(|u| crate::video::current_frame(ui.ctx(), &u, true)))
+        .flatten();
     let tint = user.nameplate_color().map(rgb_u32);
     let a = |hex: u8| hex as f32 / 255.0;
     let with_alpha = |c: Color32, alpha: f32| crate::style::rgba(c.r(), c.g(), c.b(), (alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
@@ -1435,7 +1442,16 @@ pub fn nameplate_shapes(ui: &Ui, rect: Rect, rounding: f32, user: &discord::mode
         Plate::Channel if hovered => 0.4,
         _ => 0.6,
     };
-    if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), rect.size()) {
+    let texture = anim_url
+        .and_then(|u| match egui::Image::new(u).load_for_size(ui.ctx(), rect.size()) {
+            Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture),
+            _ => None,
+        })
+        .or_else(|| match egui::Image::new(still_url).load_for_size(ui.ctx(), rect.size()) {
+            Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture),
+            _ => None,
+        });
+    if let Some(texture) = texture {
         let aspect = texture.size.x.max(1.0) / texture.size.y.max(1.0);
         let img = Rect::from_min_max(pos2(rect.right() - rect.height() * aspect, rect.top()), rect.max);
         let shown = rect.intersect(img);
@@ -2261,5 +2277,40 @@ mod name_gradient_tests {
         assert!(near(to_right_bottom(egui::pos2(0.0, 24.0), size), 0.5));
         // Halfway down a wide name, it runs a quarter to three quarters.
         assert!(near(to_right_bottom(egui::pos2(0.0, 12.0), size), 0.25));
+    }
+
+    #[test]
+    fn dm_nameplate_hidden_when_idle_and_visible_on_hover_or_selected() {
+        use super::{nameplate_shapes, Plate};
+        use discord::model::{Collectibles, Nameplate, User};
+        use eframe::egui;
+
+        let mut user = User::default();
+        user.collectibles = Some(Collectibles {
+            nameplate: Some(Nameplate {
+                asset: "nameplates/nameplates/cherry_blossoms/".into(),
+                palette: Some("bubble_gum".into()),
+                label: None,
+            }),
+        });
+        assert_eq!(
+            user.nameplate_animated_url().as_deref(),
+            Some("https://cdn.discordapp.com/assets/collectibles/nameplates/nameplates/cherry_blossoms/img.png"),
+        );
+
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(220.0, 42.0));
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                // idle dm row: no nameplate shapes
+                assert!(nameplate_shapes(ui, rect, 8.0, &user, Plate::Channel, false, false, Some(100.0)).is_empty());
+                // hovered dm row: tinted shape drawn
+                assert!(!nameplate_shapes(ui, rect, 8.0, &user, Plate::Channel, true, false, Some(100.0)).is_empty());
+                // selected dm row: tinted shape drawn
+                assert!(!nameplate_shapes(ui, rect, 8.0, &user, Plate::Channel, false, true, Some(100.0)).is_empty());
+                // member list idle still shows nameplate
+                assert!(!nameplate_shapes(ui, rect, 6.0, &user, Plate::MemberList, false, false, Some(100.0)).is_empty());
+            });
+        });
     }
 }
