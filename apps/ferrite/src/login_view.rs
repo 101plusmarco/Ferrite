@@ -149,14 +149,16 @@ fn attach_native_login_handler(view: &WebView, send: std::sync::mpsc::SyncSender
                 }
                 return Ok(());
             }
-            if !delivered.load(Ordering::Relaxed) && is_discord_api(&uri) {
-                if let Ok(headers) = req.Headers() {
+            if is_discord_api(&uri) {
+                if delivered.load(Ordering::Relaxed) {
+                    log::info!("login page: post-sign-in request {}", short(&uri));
+                } else if let Ok(headers) = req.Headers() {
                     let name = CoTaskMemPWSTR::from("Authorization");
                     let mut val_raw = Default::default();
                     if headers.GetHeader(*name.as_ref().as_pcwstr(), &mut val_raw).is_ok() {
                         let val = take_pwstr(val_raw);
                         if (16..=2048).contains(&val.len()) && !val.chars().any(char::is_whitespace) && !delivered.swap(true, Ordering::AcqRel) {
-                            log::info!("login page: signed in");
+                            log::info!("login page: signed in via {} (token {})", short(&uri), discord::http::token_tag(&val));
                             let _ = send.try_send(val);
                             ctx.request_repaint();
                         }
@@ -236,6 +238,7 @@ impl LoginView {
                     let _ = send_note.try_send(message.to_string());
                     ipc_ctx.request_repaint();
                 } else if let Some(token) = body.strip_prefix(&capability) {
+                    log::info!("login page: signed in via script (token {})", discord::http::token_tag(token));
                     let _ = send.try_send(token.to_string());
                     ipc_ctx.request_repaint();
                 }
@@ -254,6 +257,7 @@ impl LoginView {
     /// Hide the page and empty it, so Discord's app doesn't go on loading
     /// behind RustCord. Dropping the view afterwards ends its WebView2 processes.
     pub fn retire(&self) {
+        log::info!("login page: retired");
         let _ = self.view.set_visible(false);
         let _ = self.view.load_url("about:blank");
     }

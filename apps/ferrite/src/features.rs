@@ -496,6 +496,8 @@ pub struct LocalPrefs {
     pub ui_density: u8,
     /// How long RustCord's pop-up messages stay, in seconds (5 by default).
     pub toast_seconds: u32,
+    /// Closing the window hides Ferrite to the notification area instead of quitting (Windows / Linux).
+    pub minimize_to_tray: bool,
     /// Settings → Experimental.
     pub experiments: Experiments,
     /// Sites whose links open without "Leaving RustCord" (their subdomains too).
@@ -583,8 +585,41 @@ impl Default for LocalPrefs {
             ui_density: 1,
             toast_seconds: 5,
             animate_stickers: 0,
+            minimize_to_tray: true,
             experiments: Experiments::default(),
             trusted_domains: Vec::new(),
+        }
+    }
+}
+
+/// Saved main-window position, size, and maximized state (Windows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WindowPlacement {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub maximized: bool,
+}
+
+fn window_placement_file() -> Option<PathBuf> {
+    directories::ProjectDirs::from("dev", "Ferrite", "Ferrite").map(|d| d.config_dir().join("window.json"))
+}
+
+pub fn load_window_placement() -> Option<WindowPlacement> {
+    let f = window_placement_file()?;
+    serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()
+}
+
+pub fn save_window_placement(wp: &WindowPlacement) {
+    let Some(f) = window_placement_file() else { return };
+    if let Some(d) = f.parent() {
+        let _ = crate::cache::ensure_private_dir(d);
+    }
+    if let Ok(s) = serde_json::to_string(wp) {
+        let tmp = f.with_extension("json.tmp");
+        if std::fs::write(&tmp, s).is_ok() {
+            let _ = std::fs::rename(&tmp, &f);
         }
     }
 }

@@ -128,7 +128,9 @@ pub fn init() {
 pub fn close_other_instances() {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use std::collections::HashSet;
+        use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM};
+        use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId, PostMessageW, WM_APP, WM_CLOSE,
         };
@@ -137,9 +139,10 @@ pub fn close_other_instances() {
         }
         struct Context {
             me: u32,
-            notified: bool,
+            tray: Vec<(HWND, u32)>,
+            main: Vec<(HWND, u32)>,
         }
-        unsafe extern "system" fn notify(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
             let ctx = &mut *(lparam as *mut Context);
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, &mut pid);
@@ -149,27 +152,52 @@ pub fn close_other_instances() {
             let mut class = [0u16; 64];
             let clen = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) as usize;
             if String::from_utf16_lossy(&class[..clen]) == "FerriteTrayWindow" {
-                PostMessageW(hwnd, WM_APP + 10, 0, 0);
-                ctx.notified = true;
+                ctx.tray.push((hwnd, pid));
                 return 1;
             }
             let mut title = [0u16; 64];
             let tlen = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) as usize;
             let name = String::from_utf16_lossy(&title[..tlen]);
             if name == "Ferrite" || name == "Ferrite (demo)" {
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                ctx.notified = true;
+                ctx.main.push((hwnd, pid));
             }
             1
         }
-        let mut ctx = Context { me: std::process::id(), notified: false };
+        let mut ctx = Context { me: std::process::id(), tray: Vec::new(), main: Vec::new() };
         // SAFETY: `ctx` outlives the synchronous `EnumWindows` traversal.
         unsafe {
-            EnumWindows(Some(notify), (&mut ctx as *mut Context) as LPARAM);
+            EnumWindows(Some(collect), (&mut ctx as *mut Context) as LPARAM);
         }
-        if ctx.notified {
-            log::info!("asked older Ferrite windows to close");
-            std::thread::sleep(std::time::Duration::from_millis(600));
+        let mut pids = HashSet::new();
+        let mut tray_pids = HashSet::new();
+        // Send WM_APP + 10 to tray windows first so minimize-to-tray instances
+        // mark a real quit and save their settings cleanly instead of re-hiding.
+        for (hwnd, pid) in ctx.tray {
+            unsafe {
+                PostMessageW(hwnd, WM_APP + 10, 0, 0);
+            }
+            tray_pids.insert(pid);
+            pids.insert(pid);
+        }
+        for (hwnd, pid) in ctx.main {
+            if !tray_pids.contains(&pid) {
+                unsafe {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
+                pids.insert(pid);
+            }
+        }
+        if !pids.is_empty() {
+            log::info!("asked older Ferrite instance(s) to close");
+            for pid in pids {
+                unsafe {
+                    let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+                    if !h.is_null() {
+                        WaitForSingleObject(h, 3000);
+                        CloseHandle(h);
+                    }
+                }
+            }
         }
     }
 }

@@ -23,7 +23,11 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{is_foreground, notify, remove, round_corners, set_badge, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus};
+pub use win::{
+    apply_window_placement, hide_to_tray, is_foreground, notify, quit_signaled, read_window_placement, remove,
+    restore_from_tray, round_corners, set_badge, set_main_window, set_window_icons, start, system_animations,
+    system_high_contrast, system_light_theme, take_keyboard_focus,
+};
 
 #[cfg(target_os = "linux")]
 pub use linux_tray::{remove, start};
@@ -36,6 +40,24 @@ pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
 pub fn remove() {}
 #[cfg(not(windows))]
 pub fn round_corners(_: isize) {}
+#[cfg(not(windows))]
+pub fn set_main_window(_: isize) {}
+#[cfg(not(windows))]
+pub fn quit_signaled() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn hide_to_tray(_: isize, _: bool) {}
+#[cfg(not(windows))]
+pub fn restore_from_tray() {}
+#[cfg(not(windows))]
+pub fn read_window_placement(_: isize) -> Option<crate::features::WindowPlacement> {
+    None
+}
+#[cfg(not(windows))]
+pub fn apply_window_placement(_: isize, _: crate::features::WindowPlacement) -> bool {
+    false
+}
 #[cfg(not(windows))]
 pub fn is_foreground(_: isize) -> Option<bool> {
     None
@@ -228,10 +250,11 @@ mod linux_tray {
 #[cfg(windows)]
 mod win {
     use super::TrayAction;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -246,7 +269,114 @@ mod win {
     static TX: OnceLock<Mutex<Sender<TrayAction>>> = OnceLock::new();
     static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
     static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+    static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+    static WAS_MAXIMIZED: AtomicBool = AtomicBool::new(false);
+    static QUIT_SIGNALED: AtomicBool = AtomicBool::new(false);
     static TASKBAR_CREATED: AtomicIsize = AtomicIsize::new(0);
+
+    pub fn set_main_window(hwnd: isize) {
+        MAIN_HWND.store(hwnd, Ordering::Release);
+    }
+
+    pub fn quit_signaled() -> bool {
+        QUIT_SIGNALED.load(Ordering::Acquire)
+    }
+
+    pub fn hide_to_tray(hwnd: isize, maximized: bool) {
+        WAS_MAXIMIZED.store(maximized, Ordering::Release);
+        if hwnd != 0 {
+            unsafe {
+                ShowWindow(hwnd as HWND, SW_HIDE);
+            }
+        }
+    }
+
+    pub fn restore_from_tray() {
+        let h = MAIN_HWND.load(Ordering::Acquire);
+        if h != 0 {
+            let cmd = if WAS_MAXIMIZED.load(Ordering::Acquire) { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL };
+            unsafe {
+                ShowWindow(h as HWND, cmd);
+                SetForegroundWindow(h as HWND);
+            }
+        }
+    }
+
+    /// Read the window's normal (un-maximized) rect and maximized flag.
+    pub fn read_window_placement(hwnd: isize) -> Option<crate::features::WindowPlacement> {
+        if hwnd == 0 {
+            return None;
+        }
+        unsafe {
+            let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+            wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            if GetWindowPlacement(hwnd as HWND, &mut wp) == 0 {
+                return None;
+            }
+            let r = wp.rcNormalPosition;
+            if r.right - r.left < 400 || r.bottom - r.top < 300 {
+                return None;
+            }
+            let maximized = IsZoomed(hwnd as HWND) != 0 || wp.showCmd == SW_SHOWMAXIMIZED as u32;
+            Some(crate::features::WindowPlacement {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+                maximized,
+            })
+        }
+    }
+
+    /// Restore the window to its saved position/monitor, or centered on the primary
+    /// monitor if the old monitor is no longer connected.
+    pub fn apply_window_placement(hwnd: isize, saved: crate::features::WindowPlacement) -> bool {
+        if hwnd == 0 {
+            return false;
+        }
+        let w = (saved.right - saved.left).max(940);
+        let h = (saved.bottom - saved.top).max(560);
+        unsafe {
+            let mut rc = RECT { left: saved.left, top: saved.top, right: saved.left + w, bottom: saved.top + h };
+            let mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONULL);
+            if mon.is_null() {
+                // Saved monitor is gone: center on the primary monitor's work area.
+                let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if !primary.is_null() && GetMonitorInfoW(primary, &mut mi) != 0 {
+                    let wa = mi.rcWork;
+                    let rw = w.min((wa.right - wa.left).max(940));
+                    let rh = h.min((wa.bottom - wa.top).max(560));
+                    let left = wa.left + ((wa.right - wa.left) - rw) / 2;
+                    let top = wa.top + ((wa.bottom - wa.top) - rh) / 2;
+                    rc = RECT { left, top, right: left + rw, bottom: top + rh };
+                } else {
+                    return false;
+                }
+            }
+            let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+            wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            if GetWindowPlacement(hwnd as HWND, &mut wp) == 0 {
+                return false;
+            }
+            wp.rcNormalPosition = rc;
+            wp.showCmd = if saved.maximized { SW_SHOWMAXIMIZED as u32 } else { SW_SHOWNORMAL as u32 };
+            SetWindowPlacement(hwnd as HWND, &wp) != 0
+        }
+    }
+
+    fn signal_quit() {
+        QUIT_SIGNALED.store(true, Ordering::Release);
+        send(TrayAction::Quit);
+        // Wake a hidden-in-tray window so eframe exits cleanly and saves settings.
+        let h = MAIN_HWND.load(Ordering::Acquire);
+        if h != 0 {
+            unsafe {
+                PostMessageW(h as HWND, WM_CLOSE, 0, 0);
+            }
+        }
+    }
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -539,27 +669,43 @@ mod win {
         match msg {
             WM_TRAY => {
                 match (lparam & 0xffff) as u32 {
-                    WM_LBUTTONUP => send(TrayAction::Open),
+                    WM_LBUTTONUP => {
+                        restore_from_tray();
+                        send(TrayAction::Open);
+                    }
                     WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                     // NIN_BALLOONUSERCLICK: our notification was clicked.
-                    0x0405 => send(TrayAction::Notification),
+                    0x0405 => {
+                        restore_from_tray();
+                        send(TrayAction::Notification);
+                    }
                     _ => {}
                 }
                 0
             }
             WM_COMMAND => {
                 match wparam & 0xffff {
-                    ID_OPEN => send(TrayAction::Open),
-                    ID_ABOUT => send(TrayAction::About),
+                    ID_OPEN => {
+                        restore_from_tray();
+                        send(TrayAction::Open);
+                    }
+                    ID_ABOUT => {
+                        restore_from_tray();
+                        send(TrayAction::About);
+                    }
                     ID_RESET => {
                         let text = wide("Reset Ferrite?\n\nThis logs you out, clears Ferrite's cache and resets all of its settings. Ferrite restarts afterwards.");
                         let title = wide("Reset Ferrite");
                         if MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) == IDYES {
+                            QUIT_SIGNALED.store(true, Ordering::Release);
                             send(TrayAction::Reset);
                         }
                     }
-                    ID_RESTART => send(TrayAction::Restart),
-                    ID_QUIT => send(TrayAction::Quit),
+                    ID_RESTART => {
+                        QUIT_SIGNALED.store(true, Ordering::Release);
+                        send(TrayAction::Restart);
+                    }
+                    ID_QUIT => signal_quit(),
                     _ => {}
                 }
                 0
@@ -570,9 +716,9 @@ mod win {
                 DestroyWindow(hwnd);
                 0
             }
-            // Polite shutdown signal from a newer RustCord instance or installer.
+            // Polite shutdown signal from a newer Ferrite instance or installer.
             m if m == WM_APP + 10 => {
-                send(TrayAction::Quit);
+                signal_quit();
                 0
             }
             WM_DESTROY => {

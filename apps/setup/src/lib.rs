@@ -306,22 +306,45 @@ pub fn close_running(dir: &Path) -> bool {
     if pids.is_empty() {
         return true;
     }
+    struct Collect<'a> {
+        pids: &'a [u32],
+        tray: Vec<(HWND, u32)>,
+        other: Vec<(HWND, u32)>,
+    }
     unsafe extern "system" fn notify(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let pids = &*(lparam.0 as *const Vec<u32>);
+        let ctx = &mut *(lparam.0 as *mut Collect<'_>);
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if !pids.contains(&pid) {
+        if !ctx.pids.contains(&pid) {
             return BOOL(1);
         }
         let mut class = [0u16; 64];
         let clen = GetClassNameW(hwnd, &mut class) as usize;
-        let msg = if String::from_utf16_lossy(&class[..clen]) == "FerriteTrayWindow" { WM_APP + 10 } else { WM_CLOSE };
-        let _ = PostMessageW(hwnd, msg, WPARAM(0), LPARAM(0));
+        if String::from_utf16_lossy(&class[..clen]) == "FerriteTrayWindow" {
+            ctx.tray.push((hwnd, pid));
+        } else {
+            ctx.other.push((hwnd, pid));
+        }
         BOOL(1)
     }
-    // SAFETY: `pids` lives until `EnumWindows` returns.
+    let mut ctx = Collect { pids: &pids, tray: Vec::new(), other: Vec::new() };
+    // SAFETY: `ctx` lives until `EnumWindows` returns.
     unsafe {
-        let _ = EnumWindows(Some(notify), LPARAM(&pids as *const Vec<u32> as isize));
+        let _ = EnumWindows(Some(notify), LPARAM(&mut ctx as *mut Collect<'_> as isize));
+    }
+    let mut tray_pids = Vec::new();
+    for (hwnd, pid) in ctx.tray {
+        unsafe {
+            let _ = PostMessageW(hwnd, WM_APP + 10, WPARAM(0), LPARAM(0));
+        }
+        tray_pids.push(pid);
+    }
+    for (hwnd, pid) in ctx.other {
+        if !tray_pids.contains(&pid) {
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
     }
     for _ in 0..30 {
         if running_from(dir).is_empty() {

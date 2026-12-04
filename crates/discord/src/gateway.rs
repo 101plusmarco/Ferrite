@@ -244,6 +244,23 @@ fn is_compact(ready: &Value) -> bool {
 
 /// The new login token a READY carries, taken out of it (READY goes on to the
 /// app, which keeps a copy on disk).
+/// Fallback extractor for `auth_token` when a READY payload fails full parsing,
+/// so a token Discord already swapped and retired is never lost on retry.
+fn raw_auth_token(text: &str) -> Option<String> {
+    let needle = "\"auth_token\"";
+    let idx = text.find(needle)?;
+    let rest = text[idx + needle.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    if !rest.starts_with('"') {
+        return None;
+    }
+    let mut de = serde_json::Deserializer::from_str(rest);
+    let token = String::deserialize(&mut de).ok()?;
+    (!token.is_empty()).then_some(token)
+}
+
+/// Remove `auth_token` from READY (if Discord sent a new one) so it never
+/// sits in the dispatched payload, and return it.
 fn take_auth_token(ready: &mut Value) -> Option<String> {
     match ready.as_object_mut()?.remove("auth_token")? {
         Value::String(token) if !token.is_empty() => Some(token),
@@ -549,6 +566,15 @@ where
                         Ok(p) => p,
                         // (Before READY, the payload that can't be read is READY.)
                         Err(e) if compact && !connected => {
+                            if let Some(token) = raw_auth_token(&text) {
+                                log::info!(
+                                    "gateway: Discord replaced the login token before retry ({} -> {})",
+                                    crate::http::token_tag(&st.token),
+                                    crate::http::token_tag(&token)
+                                );
+                                st.token = token.clone();
+                                emit(GatewayEvent::TokenRefreshed(token));
+                            }
                             log::warn!("gateway: couldn't read READY ({e})");
                             let _ = tx.send(WsMessage::Close(None)).await;
                             return classic_instead(st);
@@ -568,16 +594,22 @@ where
                             let name = p.name.unwrap_or_default();
                             let mut data = p.data;
                             if name == "READY" {
+                                // Always keep a refreshed token even if we fall back to classic READY:
+                                // Discord has already retired the old token by the time READY arrives.
+                                if let Some(token) = take_auth_token(&mut data) {
+                                    log::info!(
+                                        "gateway: Discord replaced the login token ({} -> {})",
+                                        crate::http::token_tag(&st.token),
+                                        crate::http::token_tag(&token)
+                                    );
+                                    st.token = token.clone();
+                                    emit(GatewayEvent::TokenRefreshed(token));
+                                }
                                 if compact && !is_compact(&data) {
                                     let _ = tx.send(WsMessage::Close(None)).await;
                                     return classic_instead(st);
                                 }
                                 log::info!("gateway: READY is {} KB ({})", size / 1024, if compact { "compact" } else { "classic" });
-                                if let Some(token) = take_auth_token(&mut data) {
-                                    log::info!("gateway: Discord replaced the login token");
-                                    st.token = token.clone();
-                                    emit(GatewayEvent::TokenRefreshed(token));
-                                }
                                 st.session_id = data["session_id"].as_str().map(String::from);
                                 st.resume_url = data["resume_gateway_url"].as_str().filter(|u| is_discord_gateway(u)).map(String::from);
                             }
@@ -625,7 +657,10 @@ where
                     }
                     st.recent.clear();
                     return match code {
-                        4004 => SessionEnd::AuthFailed,
+                        4004 => {
+                            log::warn!("gateway: Discord closed with 4004 auth failed (token {}, reason: {reason})", crate::http::token_tag(&st.token));
+                            SessionEnd::AuthFailed
+                        }
                         4010..=4014 => SessionEnd::Fatal(format!("gateway closed with code {code}")),
                         4007 | 4009 => {
                             st.session_id = None;
@@ -708,6 +743,8 @@ mod tests {
         let mut ready = json!({ "auth_token": null });
         assert_eq!(take_auth_token(&mut ready), None);
         assert_eq!(ready, json!({}));
+        assert_eq!(raw_auth_token(r#"{"t":"READY","d":{"auth_token":"abc.def.ghi","broken":"#).as_deref(), Some("abc.def.ghi"));
+        assert_eq!(raw_auth_token(r#"{"t":"READY","d":{"auth_token":null}}"#), None);
     }
 
     #[test]

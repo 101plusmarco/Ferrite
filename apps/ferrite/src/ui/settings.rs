@@ -547,7 +547,7 @@ const NAV: &[(&str, &[Page])] = &[
             page(SettingsTab::VoiceVideo, "Voice & Video", "voice", &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"]),
             page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
             page(SettingsTab::Accessibility, "Accessibility", "accessibility", &["Text Readability", "Visual Density", "Colour & Contrast", "Reduced Motion", "Audio & Screen Reader"]),
-            page(SettingsTab::System, "System", "system", &["Custom Keybinds", "Default Keybinds"]),
+            page(SettingsTab::System, "System", "system", &["General", "Custom Keybinds", "Default Keybinds"]),
             page(SettingsTab::Language, "Language & Time", "language", &[]),
         ],
     ),
@@ -2477,7 +2477,21 @@ impl RustCord {
     }
 
     fn system_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        section(ui, t, 0, "Custom Keybinds");
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            section(ui, t, 0, "General");
+            if let Some(v) = toggle_row(
+                ui,
+                t,
+                "Minimize Ferrite to System Tray",
+                "Closing the window keeps Ferrite running in the notification area. Right-click the tray icon and choose Quit to close it for good.",
+                self.prefs.minimize_to_tray,
+            ) {
+                self.prefs.minimize_to_tray = v;
+                self.save_prefs();
+            }
+        }
+        section(ui, t, 1, "Custom Keybinds");
         note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
         if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video â†’ Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
@@ -2485,7 +2499,7 @@ impl RustCord {
         }
         self.ptt_shortcut_row(ui, t);
 
-        section(ui, t, 1, "Default Keybinds");
+        section(ui, t, 2, "Default Keybinds");
         note(ui, t, "Ferrite's built-in keyboard shortcuts.");
         let groups: &[(&str, &[(&str, &[&str])])] = &[
             (

@@ -844,6 +844,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     log::info!("gateway: connecting");
                     let sent = presence.clone();
                     let emit = move |e: GatewayEvent| {
+                        // Apply token refresh to the shared Http client immediately so
+                        // READY follow-ups and in-flight requests never go out with the retired token.
+                        if let GatewayEvent::TokenRefreshed(ref new_token) = e {
+                            http2.set_token(new_token.clone());
+                        }
                         if let GatewayEvent::Dispatch { name, data } = &e {
                             if name == "READY" {
                                 settings_from_ready(data, &sent, &gtx2, &http2, &em2);
@@ -855,7 +860,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
                 gateway = Some(gtx);
             }
-            Command::Token(token) => http = http.with_token(token),
+            Command::Token(token) => http.set_token(token),
             Command::SetStatus { status, custom } => {
                 if let Some(g) = &gateway {
                     let p = gateway::presence_payload(&status, custom.as_ref());

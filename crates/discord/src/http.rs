@@ -77,9 +77,21 @@ pub struct Http {
     client: Client,
     /// Plain client for everything else (CDN downloads, themes): no Discord headers.
     plain: Client,
-    token: Option<String>,
+    /// Shared across all cloned `Http` handles so a token refresh updates every
+    /// request immediately without waiting for a UI round-trip.
+    token: std::sync::Arc<std::sync::RwLock<Option<String>>>,
     /// Discord's token for your Spotify connection, kept a while (see `spotify`).
     pub(crate) spotify: std::sync::Arc<crate::spotify::TokenCache>,
+}
+
+/// Short non-reversible tag for a login token in logs (never logs the token itself).
+pub fn token_tag(token: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in token.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("#{:08x}", ((h >> 32) ^ h) as u32)
 }
 
 /// Percent-encode a query-string value.
@@ -358,13 +370,25 @@ impl Http {
             .timeout(Duration::from_secs(60))
             .build()
             .expect("failed to build HTTP client");
-        Self { client, plain, token, spotify: Default::default() }
+        Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), spotify: Default::default() }
+    }
+
+    fn current_token(&self) -> Option<String> {
+        self.token.read().ok().and_then(|t| t.clone())
+    }
+
+    /// Replace the active login token across this client and every clone sharing it.
+    pub fn set_token(&self, token: String) {
+        if let Ok(mut guard) = self.token.write() {
+            *guard = Some(token);
+        }
     }
 
     /// This client with another login token (Discord replaced it: see the
     /// gateway's `TokenRefreshed`).
     pub fn with_token(&self, token: String) -> Self {
-        Self { token: Some(token), ..self.clone() }
+        self.set_token(token);
+        self.clone()
     }
 
     /// Client for non-Discord requests (themes, CDN files). Sends no token
@@ -395,8 +419,9 @@ impl Http {
             ratelimit::acquire(&route).await;
             let mut trace = Sent::start(&method, path, held + waiting.elapsed());
             held = Duration::ZERO;
+            let sent_token = self.current_token();
             let mut req = self.client.request(method.clone(), &url);
-            if let Some(token) = &self.token {
+            if let Some(token) = &sent_token {
                 req = req.header("Authorization", token);
             }
             if let Some(locale) = account_locale() {
@@ -449,6 +474,19 @@ impl Http {
                 }
             };
             Sent::done(&mut trace, Some(status.as_u16()), text.len(), None);
+            if status == StatusCode::UNAUTHORIZED {
+                let now_token = self.current_token();
+                if now_token.is_some() && now_token != sent_token && attempt < 4 {
+                    log::info!(
+                        "http: retrying {} {} after token refresh ({} -> {})",
+                        method,
+                        log_path(path),
+                        sent_token.as_deref().map(token_tag).unwrap_or_else(|| "none".into()),
+                        now_token.as_deref().map(token_tag).unwrap_or_else(|| "none".into())
+                    );
+                    continue;
+                }
+            }
             if !status.is_success() {
                 let parsed = serde_json::from_str::<Value>(&text).ok();
                 let mut message = parsed
@@ -461,6 +499,15 @@ impl Http {
                     message = format!("{message} ({})", fields.join("; "));
                 }
                 let code = parsed.as_ref().and_then(|v| v["code"].as_u64());
+                if status == StatusCode::UNAUTHORIZED {
+                    log::warn!(
+                        "http: 401 on {} {} (code {:?}, token {}): {message}",
+                        method,
+                        log_path(path),
+                        code,
+                        sent_token.as_deref().map(token_tag).unwrap_or_else(|| "none".into())
+                    );
+                }
                 return Err(ApiError { status: status.as_u16(), code, message }.into());
             }
             return Ok(if text.is_empty() {
@@ -489,14 +536,22 @@ impl Http {
             }
             let (name, bytes, mime) = &file;
             form = form.part("file", Part::bytes(bytes.clone()).file_name(name.clone()).mime_str(mime)?);
+            let sent_token = self.current_token();
             let mut req = self.client.post(&url).multipart(form).timeout(Duration::from_secs(120));
-            if let Some(token) = &self.token {
+            if let Some(token) = &sent_token {
                 req = req.header("Authorization", token);
             }
             let (status, text) = match answer(req, &route, &mut trace).await? {
                 Some(answer) => answer,
                 None => continue,
             };
+            if status == StatusCode::UNAUTHORIZED {
+                let now_token = self.current_token();
+                if now_token.is_some() && now_token != sent_token {
+                    log::info!("http: retrying upload {} after token refresh", log_path(path));
+                    continue;
+                }
+            }
             if !status.is_success() {
                 let parsed = serde_json::from_str::<Value>(&text).ok();
                 let mut message = parsed.as_ref().and_then(|v| v.get("message").and_then(Value::as_str).map(String::from)).unwrap_or(text);
@@ -516,7 +571,7 @@ impl Http {
     /// For account changes, where a 401 can be "verify it's you first".
     pub async fn request_raw(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)]) -> Result<(u16, Value)> {
         let mut req = self.client.request(method.clone(), format!("{API_BASE}{path}"));
-        if let Some(token) = &self.token {
+        if let Some(token) = self.current_token() {
             req = req.header("Authorization", token);
         }
         if let Some(locale) = account_locale() {
@@ -1118,7 +1173,7 @@ impl Http {
     /// End this session at Discord, the way its own client logs out: the token
     /// stops working everywhere. Nothing to do without a token.
     pub async fn logout(&self) -> Result<()> {
-        if self.token.is_none() {
+        if self.current_token().is_none() {
             return Ok(());
         }
         self.request(Method::POST, "/auth/logout", Some(json!({ "provider": null, "voip_provider": null }))).await?;

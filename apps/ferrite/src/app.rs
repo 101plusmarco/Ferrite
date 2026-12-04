@@ -944,9 +944,11 @@ impl RustCord {
             match pick {
                 TrayAction::Open | TrayAction::About => {
                     self.hidden_to_tray = false;
+                    crate::tray::restore_from_tray();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    crate::tray::take_keyboard_focus(self.hwnd);
                     if pick == TrayAction::About {
                         self.settings_tab = SettingsTab::About;
                         self.settings_open = true;
@@ -954,9 +956,11 @@ impl RustCord {
                 }
                 TrayAction::Notification => {
                     self.hidden_to_tray = false;
+                    crate::tray::restore_from_tray();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    crate::tray::take_keyboard_focus(self.hwnd);
                     if let Some((guild, channel)) = self.notified.take().filter(|(_, c)| self.store.channels.contains_key(c)) {
                         self.settings_open = false;
                         self.select_guild(guild);
@@ -1240,9 +1244,10 @@ impl RustCord {
                 // one): requests use it from now on, and it is the one kept
                 // for next time.
                 GatewayEvent::TokenRefreshed(token) => {
+                    let tag = discord::http::token_tag(&token);
                     if let Some(id) = self.account.or_else(|| crate::accounts::token_user(&token)) {
                         self.accounts.add(id, &token);
-                        log::info!("accounts: Discord replaced the login token; the new one is saved");
+                        log::info!("accounts: Discord replaced the login token ({tag}); the new one is saved");
                     }
                     self.token = Some(token.clone());
                     self.backend.send(Command::Token(token));
@@ -1252,7 +1257,8 @@ impl RustCord {
                     self.conn = ConnState::Failed(e)
                 }
                 GatewayEvent::AuthFailed => {
-                    log::warn!("gateway: Discord rejected the session");
+                    let tag = self.token.as_deref().map(discord::http::token_tag).unwrap_or_else(|| "none".into());
+                    log::warn!("gateway: Discord rejected the session (token {tag})");
                     let name = self.store.me.as_ref().map(|me| me.username.clone());
                     self.account_gone();
                     let text = match name {
@@ -4076,6 +4082,9 @@ impl eframe::App for RustCord {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(wp) = crate::tray::read_window_placement(self.hwnd) {
+            crate::features::save_window_placement(&wp);
+        }
         self.save_nav();
     }
 
@@ -4088,8 +4097,12 @@ impl eframe::App for RustCord {
             if let Ok(h) = frame.window_handle() {
                 if let RawWindowHandle::Win32(w) = h.as_raw() {
                     self.hwnd = w.hwnd.get();
-                    crate::tray::round_corners(w.hwnd.get());
-                    crate::tray::set_window_icons(w.hwnd.get());
+                    crate::tray::set_main_window(self.hwnd);
+                    crate::tray::round_corners(self.hwnd);
+                    crate::tray::set_window_icons(self.hwnd);
+                    if let Some(wp) = crate::features::load_window_placement() {
+                        crate::tray::apply_window_placement(self.hwnd, wp);
+                    }
                 }
             }
         }
@@ -4106,11 +4119,28 @@ impl eframe::App for RustCord {
             crate::linux::pump(ctx, web_page_open, self.hidden_to_tray);
         }
         self.tray_actions(ctx);
-        // Linux: closing the window hides Ferrite to the notification area instead of quitting.
-        #[cfg(target_os = "linux")]
-        if !self.quit_requested && self.tray.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+        // Windows & Linux: closing the window hides Ferrite to the notification area
+        // when "Minimize Ferrite to System Tray" is on (Quit / relaunch / update still exit cleanly).
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.prefs.minimize_to_tray
+            && !self.quit_requested
+            && !crate::tray::quit_signaled()
+            && self.tray.is_some()
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            if let Some(wp) = crate::tray::read_window_placement(self.hwnd) {
+                crate::features::save_window_placement(&wp);
+            }
+            self.save_nav();
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            #[cfg(windows)]
+            crate::tray::hide_to_tray(self.hwnd, maximized);
+            #[cfg(not(windows))]
+            {
+                let _ = maximized;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
             self.hidden_to_tray = true;
         }
         // Global keyboard shortcuts (Ctrl on Windows/Linux, Cmd on macOS).

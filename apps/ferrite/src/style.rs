@@ -618,6 +618,8 @@ impl Theme {
         // No spinner over pictures while they load (avatars, emoji, attachments): Discord
         // shows a blurred preview or nothing, never a circle.
         v.image_loading_spinners = false;
+        // Hand cursor over clickable buttons, links, and controls, as in Discord.
+        v.interact_cursor = Some(egui::CursorIcon::PointingHand);
         ctx.set_visuals(v);
         ctx.style_mut(|s| s.spacing.menu_margin = egui::Margin::symmetric(12.0, 8.0));
     }
