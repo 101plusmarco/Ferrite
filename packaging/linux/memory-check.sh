@@ -38,7 +38,7 @@ mb() {
 
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 {
-    echo "### RustCord memory on Linux (demo, software rendering)"
+    echo "### Ferrite memory on Linux (demo, software rendering)"
     echo
     echo "| after | in RAM (RSS) | private (anon) | private (USS) | proportional (PSS) | files | peak RSS | threads |"
     echo "|---:|---:|---:|---:|---:|---:|---:|---:|"
@@ -51,7 +51,7 @@ for at in 5 10 20 30 45 60 75 90 120; do
     sleep $((at - waited))
     waited=$at
     if ! kill -0 "$pid" 2>/dev/null; then
-        echo "RustCord exited before ${at} s; its output:"
+        echo "Ferrite exited before ${at} s; its output:"
         tail -n 40 "$home/output.txt"
         exit 1
     fi

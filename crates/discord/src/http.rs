@@ -339,7 +339,7 @@ impl Http {
             .build()
             .expect("failed to build HTTP client");
         let plain = Client::builder()
-            .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("Ferrite/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
             .build()
             .expect("failed to build HTTP client");
