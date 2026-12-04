@@ -50,8 +50,18 @@ on windows, you can also build the standalone installer (`dist\FerriteSetup-<ver
 .\build-installer.cmd
 ```
 
+## contributing
+
+looking for contributors to help modernize the profile editing page
+
+contributions are welcome AND needed! feel free to open issues for bug reports or feature suggestions, and submit pull requests for improvements.
+
+please keep changes consistent with the project's rust/egui architecture, prioritize performance, and test your changes before submitting.
+
+all contributions are licenced under the project's MIT licence.
+
 ## licence
 
-screw your stupid "required notice"
+this project is licensed under the MIT licence. see the LICENSE file for details
 
 ---

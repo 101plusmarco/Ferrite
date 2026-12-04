@@ -19,7 +19,11 @@ impl RustCord {
         let Some(ch) = self.current_channel else { return };
         let Some((gid, list_id)) = self.store.list_id_for(ch) else { return };
         // Borrowed, not cloned: this runs every frame.
-        let roles: &[discord::model::Role] = self.store.guilds.get(&gid).map(|g| g.guild.roles.as_slice()).unwrap_or(&[]);
+        let guild = self.store.guilds.get(&gid).map(|g| &g.guild);
+        let roles: &[discord::model::Role] = guild.map(|g| g.roles.as_slice()).unwrap_or(&[]);
+        // Discord hides the owner crown when the server has a hoisted Administrator role.
+        let has_hoisted_admin = roles.iter().any(|r| r.hoist && (r.permissions.parse::<u64>().unwrap_or(0) & (1 << 3)) != 0);
+        let show_crown_for = if has_hoisted_admin { None } else { guild.and_then(|g| g.owner_id) };
         let role_name = |id: &str| -> String {
             match id {
                 "online" => "Online".into(),
@@ -68,7 +72,7 @@ impl RustCord {
                         p.text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, format!("{} — {}", role_name(id), count), crate::style::medium(14.0), t.channel_default);
                         ui.add_space(4.0);
                     }
-                    Some(ListItem::Member { user, nick, roles: member_roles, presence, .. }) => {
+                    Some(ListItem::Member { user, nick, roles: member_roles, boosting, presence, .. }) => {
                         let styled = self.user_in(user, Some(gid));
                         let user: &discord::model::User = &styled;
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());
@@ -113,6 +117,22 @@ impl RustCord {
                             ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
                         }
                         let mut x = av.right() + 12.0 + name_w + 4.0;
+                        if show_crown_for == Some(user.id) {
+                            let crown = Rect::from_min_size(pos2(x, y - 7.0), vec2(14.0, 14.0));
+                            painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), Color32::from_rgb(0xfa, 0xa6, 0x1a));
+                            if ui.rect_contains_pointer(crown) {
+                                resp.clone().on_hover_text("Server Owner");
+                            }
+                            x = crown.right() + 4.0;
+                        }
+                        if *boosting {
+                            let gem = Rect::from_min_size(pos2(x, y - 7.0), vec2(14.0, 14.0));
+                            painter.text(gem.center(), Align2::CENTER_CENTER, icon::BOOST, icon_font(14.0), Color32::from_rgb(0xff, 0x73, 0xfa));
+                            if ui.rect_contains_pointer(gem) {
+                                resp.clone().on_hover_text("Server Booster");
+                            }
+                            x = gem.right() + 4.0;
+                        }
                         if let Some(right) = super::paint_bot_badge(&painter, x, y, user, &t) {
                             x = right + 4.0;
                         }

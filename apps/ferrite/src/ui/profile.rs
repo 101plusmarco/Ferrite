@@ -1315,16 +1315,31 @@ impl RustCord {
             // (A pixel above centre on the small cards: where Chrome sets a
             // 20 px line of gg sans in its 24 px box.)
             let lift = if expandable && kind != CardKind::Account { 1.0 } else { 0.0 };
-            let drawn = super::paint_styled_name(&ui.painter_at(name_rect), name_rect.left_center() - vec2(0.0, lift), Align2::LEFT_CENTER, &display, name_font, &user, t.header_primary);
+            let name_painter = ui.painter_at(name_rect);
+            let has_style = super::name_style_colors(&user).is_some();
+            let name_galley = super::styled_name_galley(&name_painter, &display, name_font.clone(), &user, if has_style { Color32::TRANSPARENT } else { t.header_primary });
+            let drawn = Align2::LEFT_CENTER.anchor_size(name_rect.left_center() - vec2(0.0, lift), name_galley.size());
             let small = expandable && kind != CardKind::Account;
-            // Like Discord: on a small card the name (underlined under the
-            // pointer) and the username open the full profile.
+            let name_resp = ui.interact(drawn, egui::Id::new(("profile_name", user.id.0, kind as u8)), Sense::click_and_drag());
+            if has_style {
+                super::paint_styled_name(&name_painter, name_rect.left_center() - vec2(0.0, lift), Align2::LEFT_CENTER, &display, name_font, &user, t.header_primary);
+            }
+            let underline = if small && name_resp.hovered() && !name_resp.dragged() {
+                Stroke::new(1.5_f32, t.header_primary)
+            } else {
+                Stroke::NONE
+            };
+            egui::text_selection::LabelSelectionState::label_text_selection(
+                ui,
+                &name_resp,
+                drawn.min,
+                name_galley,
+                if has_style { Color32::TRANSPARENT } else { t.header_primary },
+                underline,
+            );
+            // Like Discord: on a small card clicking the name opens the full profile, while dragging selects it.
             if small {
-                let resp = ui.interact(drawn, egui::Id::new(("profile_name", user.id.0, kind as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                if resp.hovered() {
-                    ui.painter().hline(drawn.x_range(), drawn.bottom() - 2.0, Stroke::new(1.5_f32, t.header_primary));
-                }
-                out.expand |= resp.clicked();
+                out.expand |= name_resp.clicked();
             }
             // An app's "APP" tag sits beside its name.
             let mut beside = drawn.right() + 4.0;
@@ -1398,12 +1413,15 @@ impl RustCord {
                         CardKind::Account => 3.0,
                         _ => 2.0,
                     });
-                    let text = |ui: &mut Ui, s: String, after: f32| -> egui::Response {
+                    let text = |ui: &mut Ui, id_salt: &str, s: String, after: f32| -> egui::Response {
                         let mut job = egui::text::LayoutJob::simple_singleline(s, FontId::proportional(14.0), t.header_primary);
                         job.wrap = egui::text::TextWrapping::truncate_at_width(ui.max_rect().width() - after);
                         let g = ui.painter().layout_job(job);
-                        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + after, 24.0), Sense::hover());
-                        ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, t.header_primary);
+                        let (r, _) = ui.allocate_exact_size(vec2(g.size().x + after, 24.0), Sense::hover());
+                        let text_pos = pos2(r.left(), r.center().y - g.size().y / 2.0);
+                        let text_rect = Rect::from_min_size(text_pos, g.size());
+                        let resp = ui.interact(text_rect, egui::Id::new((id_salt, user.id.0, kind as u8)), Sense::click_and_drag());
+                        egui::text_selection::LabelSelectionState::label_text_selection(ui, &resp, text_pos, g, t.header_primary, Stroke::NONE);
                         resp
                     };
                     // Apps still have a discriminator: "Arcane#7800".
@@ -1411,15 +1429,15 @@ impl RustCord {
                         Some(d) => format!("{}#{d}", user.username),
                         None => user.username.clone(),
                     };
-                    let username = text(ui, handle, 0.0);
+                    let username = text(ui, "profile_username", handle, 0.0);
                     if small {
-                        out.expand |= ui.interact(username.rect, egui::Id::new(("profile_username", user.id.0, kind as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                        out.expand |= username.clicked();
                     }
                     if let Some(pr) = pronouns {
                         // (Discord's 4 px dot, in the text colour.)
                         let (d, _) = ui.allocate_exact_size(vec2(6.0, 24.0), Sense::hover());
                         ui.painter().circle_filled(d.center(), 2.0, t.header_primary);
-                        text(ui, pr.to_string(), 2.0).on_hover_text("Pronouns");
+                        text(ui, "profile_pronouns", pr.to_string(), 2.0).on_hover_text("Pronouns");
                     }
                     // (Your account card keeps its chips on their own row.)
                     if kind == CardKind::Account && (tag.is_some() || !badges.is_empty() || user.bot || user.system) {
@@ -1456,9 +1474,20 @@ impl RustCord {
                         badge_frame.show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 2.0;
-                                // Discord's badge API (tiers, "Nitro Platinum. Subscriber since …"
-                                // tooltips, your shown / hidden choice), once it's loaded.
-                                if let Some(rich) = rich_badges.as_ref().filter(|r| !r.is_empty()) {
+                                // Wait until the visible rich badge icons are decoded before swapping
+                                // from the profile's basic icons, so badges never blink while loading.
+                                let rich_ready = rich_badges.as_ref().filter(|r| !r.is_empty()).filter(|rich| {
+                                    let mut all_ready = true;
+                                    for b in rich.iter().take(SHOWN) {
+                                        if let Some(icon) = b.small_icon() {
+                                            if !matches!(egui::Image::new(icon).load_for_size(ui.ctx(), vec2(20.0, 20.0)), Ok(egui::load::TexturePoll::Ready { .. })) {
+                                                all_ready = false;
+                                            }
+                                        }
+                                    }
+                                    all_ready
+                                });
+                                if let Some(rich) = rich_ready {
                                     for b in rich.iter().take(SHOWN) {
                                         let Some(icon) = b.small_icon() else { continue };
                                         let r = ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(20.0, 20.0)).sense(Sense::click()));
@@ -2632,12 +2661,18 @@ impl RustCord {
             ui.add_space(9.0);
         };
 
-        let area = egui::Area::new(egui::Id::new("account_menu"))
+        let area_id = egui::Id::new("account_menu");
+        let first_pass = ctx.memory(|m| m.area_rect(area_id).is_none());
+        let settled = ctx.cumulative_pass_nr() > opened + 1;
+        let area = egui::Area::new(area_id)
             .order(Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
             .fixed_pos(anchor - vec2(0.0, 8.0))
             .constrain(true)
             .show(ctx, |ui| {
+                if first_pass {
+                    ctx.request_discard("bottom popup placement");
+                }
                 // (Discord's opens above its anchor: it comes down into place.)
                 motion::tag(ui, Motion::Slide(vec2(0.0, -10.0)), 0);
                 let bg_slot = ui.painter().add(egui::Shape::Noop);
@@ -2665,7 +2700,7 @@ impl RustCord {
                                 let shown = current.as_str();
                                 let dot = if shown == "invisible" { "offline" } else { shown };
                                 let r = row(ui, None, Some(dot), status_label(shown), true, subtle);
-                                if r.hovered() || r.clicked() {
+                                if (settled && r.hovered()) || r.clicked() {
                                     status_open = true;
                                     switch_open = false;
                                     orbs_open = false;
@@ -2690,7 +2725,7 @@ impl RustCord {
                                 if let Some(n) = orbs {
                                     divider(ui);
                                     let r = row(ui, Some(icon::ORBS), None, &format!("{} Orbs", group_thousands(n)), true, subtle);
-                                    if r.hovered() || r.clicked() {
+                                    if (settled && r.hovered()) || r.clicked() {
                                         orbs_open = true;
                                         status_open = false;
                                         switch_open = false;
@@ -2702,7 +2737,7 @@ impl RustCord {
                             });
                             group(ui, &mut |ui| {
                                 let r = row(ui, Some(icon::USER_CIRCLE_FILLED), None, "Switch Accounts", true, subtle);
-                                if r.hovered() || r.clicked() {
+                                if (settled && r.hovered()) || r.clicked() {
                                     switch_open = true;
                                     status_open = false;
                                     orbs_open = false;
@@ -3139,16 +3174,16 @@ impl RustCord {
                     let top = Rounding { nw: 16.0, ne: 16.0, sw: 0.0, se: 0.0 };
                     ui.painter().set(slot, self.card_shapes(rect, user.id, guild, top, 0.0, FULL_BANNER_H));
                 }
-                // (Over the column itself: it stays put while the card scrolls.)
-                if let Some(sku) = effect {
-                    let hovered = ui.rect_contains_pointer(left);
-                    self.paint_profile_effect(ui, left, sku, opened, CardKind::Full as u8, hovered);
-                }
                 // Dev aid: open scrolled to the bottom (screenshots can't scroll).
                 if crate::diagnostics::dev_var_os("RUSTCORD_DEV_PROFILE_BOTTOM").is_some() {
                     ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                 }
             });
+            // Over the column itself (outside ScrollArea so it stays pinned while the card scrolls).
+            if let Some(sku) = effect {
+                let hovered = ui.rect_contains_pointer(left);
+                self.paint_profile_effect(&mut cui, left, sku, opened, CardKind::Full as u8, hovered);
+            }
 
             // Right: tabs.
             let right = Rect::from_min_max(pos2(left.right() + 32.0, left.top() + 20.0), pos2(modal.right() - pad - edge, modal.bottom() - 16.0));

@@ -621,7 +621,7 @@ pub fn save_prefs(dir: Option<&Path>, prefs: &LocalPrefs) {
     let Ok(mut seen) = PREFS_SEEN.lock() else { return };
     let on_disk = std::fs::read_to_string(&f).ok().and_then(|s| serde_json::from_str(&s).ok());
     let merged = merge_changed(on_disk, seen.as_ref(), &now);
-    let _ = std::fs::create_dir_all(d);
+    let _ = crate::cache::ensure_private_dir(d);
     if let Ok(s) = serde_json::to_string_pretty(&merged) {
         // Written whole then renamed, so a crash never leaves half a file.
         let tmp = f.with_extension("json.tmp");
@@ -678,7 +678,7 @@ pub fn load_nav(file: Option<&Path>) -> Option<NavState> {
 pub fn save_nav(file: Option<&Path>, nav: &NavState) {
     let Some(f) = file else { return };
     if let Some(d) = f.parent() {
-        let _ = std::fs::create_dir_all(d);
+        let _ = crate::cache::ensure_private_dir(d);
     }
     if let Ok(s) = serde_json::to_string(nav) {
         // Written whole then renamed, so a crash never leaves half a file.
@@ -733,7 +733,7 @@ pub fn save_open_folders(dir: Option<&Path>, open: &std::collections::HashSet<u6
     let Some(d) = dir else { return };
     let mut v: Vec<u64> = open.iter().copied().collect();
     v.sort_unstable();
-    let _ = std::fs::create_dir_all(d);
+    let _ = crate::cache::ensure_private_dir(d);
     if let Ok(s) = serde_json::to_string(&v) {
         let _ = std::fs::write(d.join("open-folders.json"), s);
     }
@@ -1552,9 +1552,31 @@ pub struct StickerPopout {
     pub show_more: bool,
 }
 
+/// An emoji clicked inside a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClickedEmoji {
+    Custom { id: Id, name: String, animated: bool },
+    Unicode { seq: String },
+}
+
+/// Open emoji popout (an emoji in a message was clicked).
+pub struct EmojiPopout {
+    pub emoji: ClickedEmoji,
+    pub channel: Id,
+    pub message: Id,
+    pub widget_id: egui::Id,
+    /// The emoji's rect in the message: the popout sits 8 px to its right.
+    pub anchor: egui::Rect,
+    /// Frame it opened (the click that opened it doesn't close it).
+    pub opened: u64,
+    /// "Show More Emojis" is open.
+    pub show_more: bool,
+}
+
 impl RustCord {
     /// Clicked a sticker: open its popout (again on the same one closes it).
     pub fn open_sticker_popout(&mut self, sticker: discord::model::StickerItem, channel: Id, message: Id, anchor: egui::Rect) {
+        self.emoji_popout = None;
         if self.sticker_popout.as_ref().is_some_and(|p| p.sticker.id == sticker.id && p.message == message) {
             self.sticker_popout = None;
             return;
@@ -1566,6 +1588,27 @@ impl RustCord {
         }
         self.api_get_once(&format!("sticker:{id}"), format!("/stickers/{id}"));
         self.sticker_popout = Some(StickerPopout { sticker, channel, message, anchor, opened: self.frame(), show_more: false });
+    }
+
+    /// Clicked an emoji: open its popout (again on the same one closes it).
+    pub fn open_emoji_popout(&mut self, emoji: ClickedEmoji, channel: Id, message: Id, widget_id: egui::Id, anchor: egui::Rect) {
+        self.sticker_popout = None;
+        if self.emoji_popout.as_ref().is_some_and(|p| p.message == message && p.widget_id == widget_id) {
+            self.emoji_popout = None;
+            return;
+        }
+        if let ClickedEmoji::Custom { id, .. } = &emoji {
+            let mine = self.store.guilds.values().find(|g| g.guild.emojis.iter().any(|e| e.id == Some(*id)));
+            let ask = mine.map_or(true, |g| g.guild.features.as_ref().is_some_and(|f| f.iter().any(|f| f == "DISCOVERABLE")));
+            if ask {
+                let tag = format!("emoji-source:{id}");
+                if matches!(self.api_result(&tag), Some(Err(_))) {
+                    self.api_take(&tag);
+                }
+                self.api_get_once(&tag, format!("/emojis/{id}/source"));
+            }
+        }
+        self.emoji_popout = Some(EmojiPopout { emoji, channel, message, widget_id, anchor, opened: self.frame(), show_more: false });
     }
 }
 

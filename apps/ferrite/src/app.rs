@@ -363,6 +363,12 @@ pub struct RustCord {
     pub tag_adopt: Option<crate::ui::tag_adopt::TagAdopt>,
     /// Open sticker popout (a sticker in a message was clicked).
     pub sticker_popout: Option<crate::features::StickerPopout>,
+    /// Open emoji popout (an emoji in a message was clicked).
+    pub emoji_popout: Option<crate::features::EmojiPopout>,
+    /// Confirmation modal before leaving a group DM.
+    pub leave_group: Option<Id>,
+    /// Discord's Keyboard Combos modal (Ctrl + / or Cmd + /).
+    pub keybinds_open: bool,
     /// Server name dropdown: (server, frame it opened).
     pub server_menu: Option<(Id, u64)>,
     /// The member right-click menu and the moderation dialogs (kick, ban, timeout…).
@@ -460,6 +466,10 @@ pub struct RustCord {
     device_theme_at: Option<Instant>,
     /// The notification-area icon's picks (Open, About, Reset, Restart, Quit).
     tray: Option<std::sync::mpsc::Receiver<crate::tray::TrayAction>>,
+    #[allow(dead_code)]
+    quit_requested: bool,
+    #[allow(dead_code)]
+    hidden_to_tray: bool,
     /// Automatic updates (an installed copy on Windows only).
     pub updater: Option<crate::updater::Updater>,
     /// Discord's "Briefly leave voice?" before restarting into an update.
@@ -493,7 +503,9 @@ pub struct RustCord {
     pub go_live: Option<crate::golive::GoLive>,
     /// Your camera (see camera.rs).
     pub camera: crate::camera::CameraState,
-    pub watching: Option<crate::golive::Watching>,
+    pub watching: Vec<crate::golive::Watching>,
+    /// Which watched streamer is focused on the big stage (None = Grid View).
+    pub stage_stream: Option<Id>,
     pub share_picker: Option<crate::golive::SharePicker>,
     pub golive_ui: crate::golive::GoLiveUi,
     /// Your full profile's server tag dropdown: where it opens.
@@ -688,6 +700,9 @@ impl RustCord {
             tag_popout: None,
             tag_adopt: None,
             sticker_popout: None,
+            emoji_popout: None,
+            leave_group: None,
+            keybinds_open: false,
             server_menu: None,
             moderation: Default::default(),
             guild_menu: None,
@@ -748,6 +763,8 @@ impl RustCord {
             notified: None,
             device_theme_at: None,
             tray: crate::tray::start(cc.egui_ctx.clone()),
+            quit_requested: false,
+            hidden_to_tray: false,
             updater: crate::updater::Updater::start(&cc.egui_ctx),
             update_confirm: false,
             corners_rounded: false,
@@ -757,7 +774,8 @@ impl RustCord {
             listen_along: None,
             go_live: None,
             camera: Default::default(),
-            watching: None,
+            watching: Vec::new(),
+            stage_stream: None,
             share_picker: None,
             golive_ui: Default::default(),
             tag_picker: None,
@@ -925,6 +943,7 @@ impl RustCord {
         for pick in picks {
             match pick {
                 TrayAction::Open | TrayAction::About => {
+                    self.hidden_to_tray = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -934,6 +953,7 @@ impl RustCord {
                     }
                 }
                 TrayAction::Notification => {
+                    self.hidden_to_tray = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -943,7 +963,10 @@ impl RustCord {
                         self.select_channel(Some(channel));
                     }
                 }
-                TrayAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                TrayAction::Quit => {
+                    self.quit_requested = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 TrayAction::Restart => self.restart(ctx),
                 TrayAction::Reset => {
                     // Like Vesktop's "Reset": log out, forget every setting and
@@ -986,6 +1009,7 @@ impl RustCord {
                 Err(e) => log::warn!("tray: couldn't restart: {e}"),
             }
         }
+        self.quit_requested = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
@@ -1047,6 +1071,9 @@ impl RustCord {
         self.viewer = None;
         self.tag_popout = None;
         self.sticker_popout = None;
+        self.emoji_popout = None;
+        self.leave_group = None;
+        self.keybinds_open = false;
         self.tag_picker = None;
         self.server_menu = None;
         self.guild_menu = None;
@@ -1243,7 +1270,8 @@ impl RustCord {
             Event::Messages { channel, before, result } => match result {
                 Ok(msgs) => {
                     // ignore stale latest-page fetches while a jump or historical slice is active
-                    let jumping_here = self.pending_jump.is_some_and(|(c, _, _)| c == channel);
+                    let jumping_here = self.pending_jump.is_some_and(|(c, _, _)| c == channel)
+                        || self.ctx.data(|d| d.get_temp::<(Id, f64, bool)>(egui::Id::new(("jump_to", channel.0))).is_some());
                     let in_history = self.store.messages.get(&channel).is_some_and(|cm| cm.viewing_history);
                     if before.is_none() && (jumping_here || in_history) {
                         return;
@@ -3141,8 +3169,13 @@ impl RustCord {
         let Some(m) = self.store.message(channel, msg) else { return };
         // Like Discord: replies ping the author, except when it's yourself.
         let mine = Some(m.author.id) == self.store.me_id();
+        let mention = !mine
+            && self
+                .rencord
+                .enabled("NoReplyMention")
+                .map_or(true, |e| rencord::plugins::no_reply_mention::should_mention(e, m.author.id));
         let author = self.store.nick_in(None, Some(channel), m.author.id).unwrap_or_else(|| m.display_name().to_string());
-        self.reply = Some(ReplyTarget { channel, msg, author, mention: !mine });
+        self.reply = Some(ReplyTarget { channel, msg, author, mention });
         self.ctx.memory_mut(|mem| mem.request_focus(egui::Id::new(("composer", channel.0))));
     }
 
@@ -4008,17 +4041,34 @@ impl eframe::App for RustCord {
             raw.focused = true;
         }
         dev_input(raw);
-        // egui's default wheel step (~60 px/notch) feels sluggish next to a browser;
-        // boost scroll deltas (except when Ctrl/Cmd is held for zoom).
+        // Windows AltGr arrives as Ctrl + Alt alongside Event::Text (e.g. `@` on
+        // Latin American / German layouts); egui's TextEdit drops Text when command/ctrl
+        // is held, so clear those flags while AltGr text is being typed.
+        #[cfg(windows)]
+        if raw.modifiers.ctrl && raw.modifiers.alt
+            && raw.events.iter().any(|e| matches!(e, egui::Event::Text(s) if !s.is_empty() && !s.chars().any(|c| c.is_control())))
+        {
+            raw.modifiers.ctrl = false;
+            raw.modifiers.command = false;
+            raw.modifiers.alt = false;
+        }
+        // Match Discord's wheel distance per notch, following Windows' "lines to scroll".
+        let wheel_lines = windows_wheel_lines();
         for event in &mut raw.events {
             if let egui::Event::MouseWheel { unit, delta, modifiers } = event {
                 if !modifiers.ctrl && !modifiers.command {
-                    let scale = match unit {
-                        egui::MouseWheelUnit::Line => 2.4,
-                        egui::MouseWheelUnit::Point => 1.8,
-                        egui::MouseWheelUnit::Page => 1.0,
-                    };
-                    *delta *= scale;
+                    match unit {
+                        egui::MouseWheelUnit::Line => {
+                            if wheel_lines == u32::MAX {
+                                *unit = egui::MouseWheelUnit::Page;
+                            } else {
+                                // Discord scrolls ~100 px per notch at 3 lines; egui uses ~20 px/line.
+                                *delta *= (wheel_lines.max(1) as f32 / 3.0) * 1.65;
+                            }
+                        }
+                        egui::MouseWheelUnit::Point => *delta *= 1.5,
+                        egui::MouseWheelUnit::Page => {}
+                    }
                 }
             }
         }
@@ -4053,25 +4103,108 @@ impl eframe::App for RustCord {
         #[cfg(target_os = "linux")]
         {
             let web_page_open = self.login_view.is_some() || self.retired_login_view.is_some() || self.captcha.as_ref().is_some_and(|c| c.view.is_some()) || self.embed_view.is_some();
-            crate::linux::pump(ctx, web_page_open);
+            crate::linux::pump(ctx, web_page_open, self.hidden_to_tray);
         }
         self.tray_actions(ctx);
-        // Ctrl + R reloads the client, like Discord. (Not AltGr + R, which is
-        // Ctrl + Alt on Windows and types a letter on some layouts; holding
-        // the keys down reloads once.) The key is taken before anything else
-        // sees it.
+        // Linux: closing the window hides Ferrite to the notification area instead of quitting.
+        #[cfg(target_os = "linux")]
+        if !self.quit_requested && self.tray.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hidden_to_tray = true;
+        }
+        // Global keyboard shortcuts (Ctrl on Windows/Linux, Cmd on macOS).
+        // Always rule out Alt so AltGr (Ctrl + Alt on Windows) never triggers shortcuts.
         let mut reload = false;
+        let mut toggle_combos = false;
+        let mut open_switcher = false;
+        let mut focus_search = false;
+        let mut open_settings = false;
+        let mut toggle_mute = false;
+        let mut toggle_deaf = false;
+        let mut zoom_step: Option<i8> = None;
         ctx.input_mut(|i| {
             i.events.retain(|e| match e {
-                egui::Event::Key { key: egui::Key::R, pressed: true, repeat, modifiers, .. } if modifiers.command && !modifiers.alt => {
-                    reload |= !*repeat;
-                    false
-                }
+                egui::Event::Key { key, pressed: true, repeat, modifiers, .. } if modifiers.command && !modifiers.alt => match key {
+                    egui::Key::R if !modifiers.shift => {
+                        reload |= !*repeat;
+                        false
+                    }
+                    egui::Key::Slash => {
+                        toggle_combos |= !*repeat;
+                        false
+                    }
+                    egui::Key::K if !modifiers.shift => {
+                        open_switcher |= !*repeat;
+                        false
+                    }
+                    egui::Key::F if !modifiers.shift => {
+                        focus_search |= !*repeat;
+                        false
+                    }
+                    egui::Key::Comma if !modifiers.shift => {
+                        open_settings |= !*repeat;
+                        false
+                    }
+                    egui::Key::M if modifiers.shift => {
+                        toggle_mute |= !*repeat;
+                        false
+                    }
+                    egui::Key::D if modifiers.shift => {
+                        toggle_deaf |= !*repeat;
+                        false
+                    }
+                    egui::Key::Plus | egui::Key::Equals => {
+                        zoom_step = Some(1);
+                        false
+                    }
+                    egui::Key::Minus => {
+                        zoom_step = Some(-1);
+                        false
+                    }
+                    egui::Key::Num0 if !modifiers.shift => {
+                        zoom_step = Some(0);
+                        false
+                    }
+                    _ => true,
+                },
                 _ => true,
             });
         });
         if reload {
             self.refresh(ctx);
+        }
+        if self.screen == Screen::Main {
+            if toggle_combos {
+                self.keybinds_open = !self.keybinds_open;
+            }
+            if open_switcher {
+                let pass = ctx.cumulative_pass_nr();
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("switcher_opened"), pass));
+                self.switcher = if self.switcher.is_some() { None } else { Some(String::new()) };
+            }
+            if focus_search {
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new("header_search_input")));
+            }
+            if open_settings {
+                self.settings_open = !self.settings_open;
+            }
+            if toggle_mute {
+                self.toggle_self_mute();
+            }
+            if toggle_deaf {
+                self.toggle_self_deaf();
+            }
+        }
+        if let Some(step) = zoom_step {
+            let next = match step {
+                0 => 1.0,
+                1 => (self.prefs.zoom + 0.1).min(2.0),
+                _ => (self.prefs.zoom - 0.1).max(0.5),
+            };
+            self.prefs.zoom = (next * 10.0).round() / 10.0;
+            ctx.set_zoom_factor(self.prefs.zoom);
+            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
         }
         self.pump_events();
         if let (Some(action), Some(ch)) = (DEV_ACTION.lock().ok().and_then(|mut a| a.take()), self.current_channel) {
@@ -4156,7 +4289,7 @@ impl eframe::App for RustCord {
         // With nothing on screen that changes by itself (no toast, nobody
         // typing, no call or stream), a slow heartbeat is enough: everything
         // else redraws when its event arrives.
-        let lively = !self.toasts.is_empty() || self.store.typing.values().any(|t| !t.is_empty()) || self.voice.is_some() || self.go_live.is_some() || self.watching.is_some();
+        let lively = !self.toasts.is_empty() || self.store.typing.values().any(|t| !t.is_empty()) || self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
         let every = if self.audio.is_playing() {
             150
         } else if lively {
@@ -4186,7 +4319,7 @@ impl eframe::App for RustCord {
         self.trim_memory(ctx);
         {
             let (input, foreground) = ctx.input(|i| (!i.events.is_empty(), i.focused && i.viewport().minimized != Some(true)));
-            let in_call = self.voice.is_some() || self.go_live.is_some() || self.watching.is_some();
+            let in_call = self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
             let busy = self.audio.is_playing() || self.gif_picker.is_some() || self.emoji_picker.is_some();
             crate::diagnostics::idle::note(input, foreground, busy, in_call);
         }
@@ -4233,5 +4366,38 @@ impl eframe::App for RustCord {
             }
         }
         self.perf.frame_done(ctx);
+    }
+}
+
+/// Windows "lines to scroll at a time" setting (default 3, or u32::MAX for one screen).
+fn windows_wheel_lines() -> u32 {
+    #[cfg(windows)]
+    {
+        use std::sync::Mutex;
+        static CACHED: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
+        if let Ok(mut guard) = CACHED.lock() {
+            if let Some((at, lines)) = *guard {
+                if at.elapsed() < Duration::from_secs(10) {
+                    return lines;
+                }
+            }
+            let mut lines: u32 = 3;
+            let ok = unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
+                    windows_sys::Win32::UI::WindowsAndMessaging::SPI_GETWHEELSCROLLLINES,
+                    0,
+                    (&mut lines as *mut u32).cast(),
+                    0,
+                )
+            };
+            let val = if ok != 0 { lines } else { 3 };
+            *guard = Some((Instant::now(), val));
+            return val;
+        }
+        3
+    }
+    #[cfg(not(windows))]
+    {
+        3
     }
 }

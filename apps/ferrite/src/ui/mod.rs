@@ -122,7 +122,7 @@ impl RustCord {
                 // at the left end instead.
                 let mut x = bar.right();
                 let own_buttons = if cfg!(target_os = "macos") { 0 } else { 3 };
-                for (glyph, tip, cmd) in [
+                for (_glyph, tip, cmd) in [
                     (icon::CHROME_CLOSE, "Close", 0),
                     (if maximized { icon::CHROME_RESTORE } else { icon::CHROME_MAXIMIZE }, if maximized { "Restore" } else { "Maximize" }, 1),
                     (icon::CHROME_MINIMIZE, "Minimize", 2),
@@ -146,7 +146,23 @@ impl RustCord {
                         ui.painter().line_segment([m + vec2(-h, -h), m + vec2(h, h)], stroke);
                         ui.painter().line_segment([m + vec2(-h, h), m + vec2(h, -h)], stroke);
                     } else {
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(10.0), c);
+                        let (m, h) = (ui.painter().round_pos_to_pixels(r.center()), 5.0);
+                        let stroke = Stroke::new(1.0_f32, c);
+                        if cmd == 1 {
+                            if maximized {
+                                let front = Rect::from_min_size(m + vec2(-h, -h + 2.0), vec2(8.0, 8.0));
+                                let back = Rect::from_min_size(m + vec2(-h + 2.0, -h), vec2(8.0, 8.0));
+                                ui.painter().line_segment([pos2(back.left(), back.top() + 2.0), back.left_top()], stroke);
+                                ui.painter().line_segment([back.left_top(), back.right_top()], stroke);
+                                ui.painter().line_segment([back.right_top(), back.right_bottom()], stroke);
+                                ui.painter().line_segment([back.right_bottom(), pos2(back.right() - 2.0, back.bottom())], stroke);
+                                ui.painter().rect_stroke(front, 0.0, stroke);
+                            } else {
+                                ui.painter().rect_stroke(Rect::from_center_size(m, vec2(10.0, 10.0)), 0.0, stroke);
+                            }
+                        } else {
+                            ui.painter().line_segment([m + vec2(-h, 0.0), m + vec2(h, 0.0)], stroke);
+                        }
                     }
                     if b.on_hover_text(tip).clicked() {
                         ctx.send_viewport_cmd(match cmd {
@@ -413,6 +429,8 @@ impl RustCord {
         self.update_confirm_ui(ctx);
         self.friend_nickname_ui(ctx);
         self.group_invite_ui(ctx);
+        self.leave_group_ui(ctx);
+        self.keyboard_combos_ui(ctx);
         self.bot_modal_ui(ctx);
         self.threads_popout_ui(ctx);
         self.inbox_popout(ctx);
@@ -447,7 +465,7 @@ impl RustCord {
         self.tag_popout_ui(ctx);
         self.tag_adopt_ui(ctx);
         self.sticker_popout_ui(ctx);
-        self.emoji_info_popout_ui(ctx);
+        self.emoji_popout_ui(ctx);
         self.server_dialog_ui(ctx);
         self.add_server_ui(ctx);
         self.badges_ui(ctx);
@@ -1354,6 +1372,7 @@ fn strip_mesh(
     };
     let mut cuts: Vec<f32> = xs.iter().copied().filter(|x| *x > rect.left() && *x < rect.right()).collect();
     cuts.sort_by(f32::total_cmp);
+    cuts.dedup_by(|a, b| (*a - *b).abs() < 0.01);
     let mut edges = vec![rect.left()];
     edges.extend(cuts);
     edges.push(rect.right());
@@ -1397,7 +1416,7 @@ pub fn nameplate_shapes(ui: &Ui, rect: Rect, rounding: f32, user: &discord::mode
     }
     let play = animating() && (hovered || selected);
     let anim_url = play
-        .then(|| user.nameplate_animated_url().and_then(|u| crate::video::current_frame(ui.ctx(), &u, true)))
+        .then(|| user.nameplate_animated_url().and_then(|u| crate::video::animated_frame(ui.ctx(), &u)))
         .flatten();
     let tint = user.nameplate_color().map(rgb_u32);
     let a = |hex: u8| hex as f32 / 255.0;
@@ -1639,6 +1658,38 @@ fn to_right_bottom(p: egui::Pos2, size: egui::Vec2) -> f32 {
 /// user's font, and their effect — solid, gradient, neon (white with a glow),
 /// toon (outlined), pop (offset shadow), glow, prism or gummy — in their
 /// colours; `fallback` colour without a style. Returns the drawn rect.
+pub fn styled_name_galley(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    user: &discord::model::User,
+    fallback: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let font = name_font(user, font);
+    let spacing = name_spacing(user, font.size);
+    painter.layout_job(name_job(text, &font, spacing, |_, _| fallback))
+}
+
+/// Like [`paint_styled_name`], but only applies custom style colors/effects when `show_colors` is true.
+pub fn paint_styled_name_if(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    align: Align2,
+    text: &str,
+    font: FontId,
+    user: &discord::model::User,
+    fallback: Color32,
+    show_colors: bool,
+) -> Rect {
+    if !show_colors {
+        let galley = styled_name_galley(painter, text, font, user, fallback);
+        let rect = align.anchor_size(pos, galley.size());
+        painter.galley(rect.min, galley, fallback);
+        return rect;
+    }
+    paint_styled_name(painter, pos, align, text, font, user, fallback)
+}
+
 pub fn paint_styled_name(
     painter: &egui::Painter,
     pos: egui::Pos2,

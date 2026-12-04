@@ -19,8 +19,6 @@ jobs:
     # The oldest supported Ubuntu with WebKitGTK 4.1: the binary then runs on
     # Ubuntu 22.04+, Debian 12+, Fedora 36+ and other distributions this new.
     runs-on: ubuntu-22.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
 
@@ -62,11 +60,22 @@ jobs:
             dist/*.tar.gz
             dist/*.tar.gz.sha256
 
+      - name: Test
+        run: cargo test --locked -p discord -p rencord -p voice -p ferrite
+
+  release:
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ferrite-linux-x86_64
+          path: dist
+
       - name: Attach to the release
-        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber
-
-      - name: Test
-        run: cargo test --locked -p discord -p rencord -p voice -p ferrite

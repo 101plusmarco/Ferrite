@@ -64,6 +64,10 @@ pub fn keep_x_errors_apart(cc: &eframe::CreationContext<'_>) {
     }));
 }
 
+pub fn is_ready() -> bool {
+    GTK_READY.load(Ordering::Relaxed)
+}
+
 /// `Err` with a message for the person when web pages can't be shown.
 pub fn web_pages_available() -> Result<(), String> {
     if GTK_READY.load(Ordering::Relaxed) {
@@ -74,8 +78,9 @@ pub fn web_pages_available() -> Result<(), String> {
 }
 
 /// Each frame: hand GTK its pending events. While a web page is open the
-/// window keeps drawing (about 60 times a second) so the page stays live.
-pub fn pump(ctx: &eframe::egui::Context, web_page_open: bool) {
+/// window keeps drawing (about 60 times a second) so the page stays live;
+/// while hidden to the tray, a slower tick keeps tray clicks responsive.
+pub fn pump(ctx: &eframe::egui::Context, web_page_open: bool, tray_hidden: bool) {
     if !GTK_READY.load(Ordering::Relaxed) {
         return;
     }
@@ -84,6 +89,8 @@ pub fn pump(ctx: &eframe::egui::Context, web_page_open: bool) {
     }
     if web_page_open {
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    } else if tray_hidden {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
 

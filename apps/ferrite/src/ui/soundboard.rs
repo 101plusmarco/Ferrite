@@ -238,7 +238,12 @@ impl RustCord {
         // makes the range empty, and f32::clamp panics on that.
         let x = (anchor.center().x - PICKER_W / 2.0).min(screen.right() - PICKER_W - 8.0).max(screen.left() + 8.0);
         let pos = pos2(x, anchor.top() - 8.0);
-        let area = egui::Area::new(egui::Id::new("soundboard_picker")).order(Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(pos).constrain(true).show(ctx, |ui| {
+        let area_id = egui::Id::new("soundboard_picker");
+        let first_pass = ctx.memory(|m| m.area_rect(area_id).is_none());
+        let area = egui::Area::new(area_id).order(Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(pos).constrain(true).show(ctx, |ui| {
+            if first_pass {
+                ctx.request_discard("soundboard placement");
+            }
             Frame::none()
                 .fill(t.bg_floating)
                 .rounding(8.0)

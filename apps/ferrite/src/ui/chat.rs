@@ -44,6 +44,8 @@ pub enum UiAction {
     OpenTag { guild: Id, pos: Pos2 },
     /// A sticker in a message was clicked: its popout (pack or server).
     OpenSticker { sticker: discord::model::StickerItem, channel: Id, message: Id, anchor: Rect },
+    /// An emoji in a message was clicked: its popout (default or custom server).
+    OpenEmoji { emoji: crate::features::ClickedEmoji, channel: Id, message: Id, widget_id: egui::Id, anchor: Rect },
     AudioToggle(String),
     AudioSeek(String, f32),
     AudioMute,
@@ -575,17 +577,6 @@ fn mention_chip_with(ui: &mut Ui, t: &crate::style::Theme, glyph: Option<&str>, 
 /// line without making it taller, so the widget is only as tall as the text
 /// and the picture overhangs it; jumbo emoji (emoji-only messages) take
 /// their full size.
-#[derive(Clone)]
-struct EmojiInfoPopout {
-    at: egui::Pos2,
-    opened_frame: u64,
-    label: String,
-    url: String,
-    subtitle: String,
-    copy_text: String,
-    open_url: Option<String>,
-}
-
 fn inline_emoji(ui: &mut Ui, url: String, text_size: f32, emoji_size: f32) -> Response {
     if emoji_size > text_size * 1.5 {
         return ui
@@ -973,7 +964,16 @@ impl RustCord {
         self.chat_side_panel(ui);
         // A call in this DM: Discord's call area above the messages.
         if channel.guild_id.is_none() && self.dm_call_visible(ch) {
-            let height = (ui.available_height() * 0.34).clamp(184.0, 240.0);
+            let avail = ui.available_height();
+            let height = if self.dm_call_has_video(ch) {
+                if self.focused_stream(ch).is_some() {
+                    (avail * 0.64).clamp(360.0, (avail - 160.0).max(360.0))
+                } else {
+                    (avail * 0.54).clamp(300.0, (avail - 160.0).max(300.0))
+                }
+            } else {
+                (avail * 0.34).clamp(184.0, 240.0)
+            };
             TopBottomPanel::top("dm_call_area")
                 .show_separator_line(false)
                 .exact_height(height)
@@ -1151,6 +1151,10 @@ impl RustCord {
             && self.guild_menu.is_none()
             && self.folder_menu.is_none()
             && self.channel_menu.is_none()
+            && self.sticker_popout.is_none()
+            && self.emoji_popout.is_none()
+            && self.leave_group.is_none()
+            && !self.keybinds_open
     }
 
     /// Pressing Escape in any channel (including read-only ones) smoothly scrolls
@@ -1181,7 +1185,7 @@ impl RustCord {
         if self.picked_msgs.0 != ch {
             self.picked_msgs = (ch, Default::default());
         }
-        self.picking = self.ctx.input(|i| i.modifiers.ctrl && i.modifiers.shift && !i.modifiers.alt);
+        self.picking = self.ctx.input(|i| i.modifiers.command && i.modifiers.shift && !i.modifiers.alt);
         if self.picked_msgs.1.is_empty() {
             return;
         }
@@ -1395,6 +1399,7 @@ impl RustCord {
             UiAction::View(v) => self.viewer = Some(v),
             UiAction::OpenTag { guild, pos } => self.open_tag_popout(guild, pos),
             UiAction::OpenSticker { sticker, channel, message, anchor } => self.open_sticker_popout(sticker, channel, message, anchor),
+            UiAction::OpenEmoji { emoji, channel, message, widget_id, anchor } => self.open_emoji_popout(emoji, channel, message, widget_id, anchor),
         }
     }
 
@@ -1702,6 +1707,8 @@ impl RustCord {
         let smooth_bottom_id = egui::Id::new(("smooth_bottom", ch.0));
         let mut smooth_bottom = ui.data(|d| d.get_temp::<SmoothBottom>(smooth_bottom_id));
         let jump_pending = ui.data(|d| d.get_temp::<(Id, f64, bool)>(jump_id(ch))).is_some_and(|j| !j.2);
+        let jump_active = ui.data(|d| d.get_temp::<(Id, f64, bool)>(jump_id(ch))).is_some()
+            || self.pending_jump.is_some_and(|(c, _, _)| c == ch);
         if (want_bottom || jump_pending) && smooth_bottom.is_some() {
             smooth_bottom = None;
             ui.data_mut(|d| d.remove::<SmoothBottom>(smooth_bottom_id));
@@ -1757,7 +1764,7 @@ impl RustCord {
         let mut short_fill_drop: Option<(f32, f32)> = None;
         let scroll = ScrollArea::vertical()
             .id_salt(("messages", ch.0))
-            .stick_to_bottom(!restore_ready && !jump_pending && !cm.viewing_history && !smooth_active)
+            .stick_to_bottom(!restore_ready && !jump_active && !cm.viewing_history && !smooth_active)
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(list_style.clone());
@@ -2016,7 +2023,7 @@ impl RustCord {
                 // the old position and the chat would visibly jump. Lay it out again
                 // instead of showing that frame (unless smoothly animating a sent message).
                 let at_bottom = before.is_none_or(|h| viewport.bottom() >= h + fill - 12.0);
-                if !smooth_active && at_bottom && before.is_none_or(|h| (h - content_h).abs() > 0.5) {
+                if !smooth_active && !jump_active && !cm.viewing_history && at_bottom && before.is_none_or(|h| (h - content_h).abs() > 0.5) {
                     ui.ctx().request_discard("chat height changed");
                 }
             });
@@ -2814,18 +2821,37 @@ impl RustCord {
         self.guild_of(m).and_then(|g| self.store.members.get(&(g, m.author.id))).map(|i| i.roles.clone()).unwrap_or_default()
     }
 
-    /// `base` in the author's display-name font: the one they set for this
-    /// server when they did, else their own.
-    pub(super) fn author_font(&self, m: &Message, base: FontId) -> FontId {
+    /// Author with their server-specific display name style attached when set.
+    fn author_styled<'a>(&'a self, m: &'a Message) -> std::borrow::Cow<'a, discord::model::User> {
         let own = m.member.as_ref().and_then(|mem| mem.display_name_styles.as_ref()).or_else(|| self.store.member_style(self.guild_of(m), m.author.id));
         match own {
             Some(style) => {
                 let mut author = m.author.clone();
                 author.display_name_styles = Some(style.clone());
-                super::name_font(&author, base)
+                std::borrow::Cow::Owned(author)
             }
-            None => super::name_font(&m.author, base),
+            None => std::borrow::Cow::Borrowed(&m.author),
         }
+    }
+
+    /// `base` in the author's display-name font: the one they set for this
+    /// server when they did, else their own.
+    pub(super) fn author_font(&self, m: &Message, base: FontId) -> FontId {
+        let author = self.author_styled(m);
+        super::name_font(&author, base)
+    }
+
+    /// Message author name: shows custom display-name colors/effects while the message is hovered.
+    fn paint_message_author(&self, ui: &mut Ui, m: &Message, hovered_msg: bool, base_font: FontId) -> Response {
+        let text = self.author_name(m);
+        let author = self.author_styled(m);
+        let fallback = self.name_color(m);
+        let show_style = hovered_msg && super::name_style_colors(&author).is_some();
+        let galley = super::styled_name_galley(ui.painter(), &text, base_font.clone(), &author, fallback);
+        let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+        super::paint_styled_name_if(ui.painter(), rect.left_center(), Align2::LEFT_CENTER, &text, base_font, &author, fallback, show_style);
+        resp
     }
 
     /// A system message's line ("X started a call.") and the author's name in it.
@@ -2949,10 +2975,9 @@ impl RustCord {
                     paint_avatar(ui, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), Some(m.author.avatar_or_default(32)), m.display_name());
                     open_profile(&resp.on_hover_cursor(CursorIcon::PointingHand), actions);
                 }
-                let name_font = self.author_font(m, crate::style::medium(text_px()));
-                let name = ui
-                    .add(Label::new(RichText::new(self.author_name(m)).font(name_font).color(self.name_color(m))).selectable(false).sense(Sense::click()))
-                    .on_hover_cursor(CursorIcon::PointingHand);
+                let frame = ui.ctx().cumulative_pass_nr();
+                let hovered_msg = ui.data(|d| d.get_temp::<(Id, u64)>(egui::Id::new("chat_hover_msg"))).is_some_and(|(id, f)| id == m.id && f + 2 >= frame);
+                let name = self.paint_message_author(ui, m, hovered_msg, crate::style::medium(text_px()));
                 open_profile(&name, actions);
                 self.role_dot(ui, m);
                 super::bot_badge(ui, t, &m.author);
@@ -3125,12 +3150,9 @@ impl RustCord {
                 if !grouped && !system {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        // Their Nitro display-name font (Discord's chat shows the font
-                        // with the role colour; the effects are for profiles).
-                        let name_font = self.author_font(m, crate::style::medium(text_px()));
-                        let name = ui
-                            .add(Label::new(RichText::new(self.author_name(m)).font(name_font).color(self.name_color(m))).sense(Sense::click()))
-                            .on_hover_cursor(CursorIcon::PointingHand);
+                        let frame = ui.ctx().cumulative_pass_nr();
+                        let hovered_msg = ui.data(|d| d.get_temp::<(Id, u64)>(egui::Id::new("chat_hover_msg"))).is_some_and(|(id, f)| id == m.id && f + 2 >= frame);
+                        let name = self.paint_message_author(ui, m, hovered_msg, crate::style::medium(text_px()));
                         open_profile(&name, actions);
                         self.role_dot(ui, m);
                         if let Some((tag, badge)) = m.author.server_tag() {
@@ -3996,31 +4018,19 @@ impl RustCord {
                     }
                     Inline::Emoji { name, id, animated } => {
                         let url = super::emoji_img(*id, *animated, 96);
-                        let resp = inline_emoji(ui, url.clone(), size, emoji_size).on_hover_text(format!(":{name}:"));
-                        if resp.clicked() {
-                            let server = self.store.guilds.values().find_map(|g| {
-                                g.guild.emojis.iter().any(|e| e.id == Some(*id)).then(|| g.guild.name.clone())
-                            });
-                            let subtitle = match server {
-                                Some(s) => format!("Custom emoji from {s}"),
-                                None => "Custom server emoji".into(),
-                            };
-                            let full = super::emoji_img(*id, *animated, 128);
-                            let at = resp.rect.right_top() + vec2(8.0, 0.0);
+                        let resp = inline_emoji(ui, url, size, emoji_size).on_hover_text(format!(":{name}:"));
+                        let open = self.emoji_popout.as_ref().is_some_and(|p| p.message == m.id && p.widget_id == resp.id);
+                        if open && ui.is_rect_visible(resp.rect) {
                             let frame = ui.ctx().cumulative_pass_nr();
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(
-                                    egui::Id::new("emoji_info_popout"),
-                                    EmojiInfoPopout {
-                                        at,
-                                        opened_frame: frame,
-                                        label: format!(":{name}:"),
-                                        url: full.clone(),
-                                        subtitle,
-                                        copy_text: format!(":{name}:"),
-                                        open_url: Some(full),
-                                    },
-                                );
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("emoji_popout_anchor"), (resp.rect, frame)));
+                        }
+                        if resp.clicked() {
+                            actions.push(UiAction::OpenEmoji {
+                                emoji: crate::features::ClickedEmoji::Custom { id: *id, name: name.clone(), animated: *animated },
+                                channel: m.channel_id,
+                                message: m.id,
+                                widget_id: resp.id,
+                                anchor: resp.rect,
                             });
                         }
                     }
@@ -4034,23 +4044,22 @@ impl RustCord {
                             }
                         } else {
                             let url = twemoji_url(seq);
-                            let resp = inline_emoji(ui, url.clone(), size, emoji_size);
-                            if resp.clicked() {
-                                let at = resp.rect.right_top() + vec2(8.0, 0.0);
+                            let mut resp = inline_emoji(ui, url, size, emoji_size);
+                            if let Some(code) = super::emoji_frecency::unicode_key(seq) {
+                                resp = resp.on_hover_text(format!(":{code}:"));
+                            }
+                            let open = self.emoji_popout.as_ref().is_some_and(|p| p.message == m.id && p.widget_id == resp.id);
+                            if open && ui.is_rect_visible(resp.rect) {
                                 let frame = ui.ctx().cumulative_pass_nr();
-                                ui.ctx().data_mut(|d| {
-                                    d.insert_temp(
-                                        egui::Id::new("emoji_info_popout"),
-                                        EmojiInfoPopout {
-                                            at,
-                                            opened_frame: frame,
-                                            label: seq.clone(),
-                                            url,
-                                            subtitle: "Standard Discord emoji".into(),
-                                            copy_text: seq.clone(),
-                                            open_url: None,
-                                        },
-                                    );
+                                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("emoji_popout_anchor"), (resp.rect, frame)));
+                            }
+                            if resp.clicked() {
+                                actions.push(UiAction::OpenEmoji {
+                                    emoji: crate::features::ClickedEmoji::Unicode { seq: seq.clone() },
+                                    channel: m.channel_id,
+                                    message: m.id,
+                                    widget_id: resp.id,
+                                    anchor: resp.rect,
                                 });
                             }
                         }
@@ -5463,87 +5472,6 @@ impl RustCord {
                 }
             }
             _ => {}
-        }
-    }
-
-    /// Discord-style popout shown when clicking an inline custom or standard emoji in chat.
-    pub fn emoji_info_popout_ui(&mut self, ctx: &egui::Context) {
-        let key = egui::Id::new("emoji_info_popout");
-        let Some(pop) = ctx.data(|d| d.get_temp::<EmojiInfoPopout>(key)) else {
-            return;
-        };
-        let t = self.theme.clone();
-        let screen = ctx.screen_rect();
-        let pos = pos2(
-            pop.at.x.clamp(screen.left() + 12.0, (screen.right() - 296.0).max(screen.left() + 12.0)),
-            pop.at.y.clamp(screen.top() + 12.0, (screen.bottom() - 140.0).max(screen.top() + 12.0)),
-        );
-        let mut close = false;
-        let mut copy = false;
-        let mut open_url: Option<String> = None;
-        let area = egui::Area::new(egui::Id::new("emoji_info_area"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                Frame::none()
-                    .fill(t.bg_floating)
-                    .rounding(10.0)
-                    .stroke(Stroke::new(1.0_f32, t.border_subtle))
-                    .inner_margin(Margin::same(12.0))
-                    .shadow(egui::Shadow { offset: vec2(0.0, 6.0), blur: 18.0, spread: 0.0, color: Color32::from_black_alpha(110) })
-                    .show(ui, |ui| {
-                        ui.set_width(260.0);
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Image::new(pop.url.clone()).fit_to_exact_size(vec2(48.0, 48.0)));
-                            ui.add_space(10.0);
-                            ui.vertical(|ui| {
-                                ui.label(bold(&pop.label).size(15.0).color(t.header_primary));
-                                ui.add_space(2.0);
-                                ui.label(RichText::new(&pop.subtitle).size(12.5).color(t.text_muted));
-                            });
-                        });
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("Copy Emoji").size(12.5).color(Color32::WHITE))
-                                        .fill(t.accent)
-                                        .rounding(6.0),
-                                )
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                copy = true;
-                                close = true;
-                            }
-                            if let Some(u) = &pop.open_url {
-                                if ui
-                                    .add(
-                                        egui::Button::new(RichText::new("Open Image").size(12.5).color(t.header_primary))
-                                            .fill(t.bg_secondary)
-                                            .rounding(6.0),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    open_url = Some(u.clone());
-                                    close = true;
-                                }
-                            }
-                        });
-                    });
-            });
-        if copy {
-            ctx.copy_text(pop.copy_text);
-            self.toast("Emoji copied.", false);
-        }
-        if let Some(u) = open_url {
-            ctx.open_url(egui::OpenUrl::new_tab(u));
-        }
-        let now = ctx.cumulative_pass_nr();
-        let outside = now > pop.opened_frame + 1 && super::pressed_outside(ctx, area.response.rect);
-        if close || outside || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            ctx.data_mut(|d| d.remove::<EmojiInfoPopout>(key));
         }
     }
 }

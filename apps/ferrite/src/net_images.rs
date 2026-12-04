@@ -57,6 +57,10 @@ fn without_fragment(uri: &str) -> &str {
     uri.split('#').next().unwrap_or(uri)
 }
 
+/// Strip any per-slot texture suffix (`@s1`) so `VideoLoader` forgets by clip key.
+fn clip_of_tex_key(key: &str) -> &str {
+    key.rsplit_once("@slot=").map_or(key, |(b, _)| b)
+}
 /// Per-frame URIs of animations → the animation: `x.gif#12` → `x.gif`
 /// (egui's GIF frames), `x.mp4#vframe=3` → `x.mp4` (our GIF videos).
 fn gif_base(uri: &str) -> Option<&str> {
@@ -278,7 +282,7 @@ impl LruTextures {
             }
             if let Some(tex) = cache.remove(&key) {
                 if tex.frame.is_some() {
-                    gone_clips.insert(key.0);
+                    gone_clips.insert(clip_of_tex_key(&key.0).to_string());
                 } else if let Some(b) = gif_base(&key.0) {
                     gone_clips.insert(b.to_string());
                 }
@@ -315,7 +319,7 @@ impl LruTextures {
                 let keep = tex.used.elapsed() < ttl;
                 if !keep {
                     if tex.frame.is_some() {
-                        gone_clips.insert(uri.clone());
+                        gone_clips.insert(clip_of_tex_key(uri).to_string());
                     } else if let Some(b) = gif_base(uri) {
                         gone_clips.insert(b.to_string());
                     }
@@ -323,7 +327,7 @@ impl LruTextures {
                 keep
             });
             Self::enforce_budget(&mut cache, &mut gone_clips);
-            cache.iter().filter_map(|((u, _), tex)| if tex.frame.is_some() { Some(u.clone()) } else { gif_base(u).map(String::from) }).collect()
+            cache.iter().filter_map(|((u, _), tex)| if tex.frame.is_some() { Some(clip_of_tex_key(u).to_string()) } else { gif_base(u).map(String::from) }).collect()
         };
         for b in gone_clips.difference(&still_used) {
             Self::forget_decoded(ctx, b);
@@ -338,10 +342,11 @@ impl TextureLoader for LruTextures {
 
     fn load(&self, ctx: &egui::Context, uri: &str, options: egui::TextureOptions, hint: SizeHint) -> TextureLoadResult {
         self.sweep(ctx);
-        // Animations are keyed by the clip, not the frame.
-        let (base, frame) = match crate::video::split_frame_uri(uri) {
-            Some((b, f)) => (b, Some(f)),
-            None => (uri, None),
+        // Animations are keyed by the clip (plus optional slot so two profile cards don't fight over one GPU texture).
+        let (tex_key, frame) = match crate::video::split_frame_slot(uri) {
+            Some((b, f, Some(s))) => (format!("{b}@slot={s}"), Some(f)),
+            Some((b, f, None)) => (b.to_string(), Some(f)),
+            None => (uri.to_string(), None),
         };
         // Pictures are mostly drawn smaller than they are (a 72 px emoji at
         // 20 px, a 48 px one at 22 px): give every texture mipmaps, so
@@ -352,7 +357,7 @@ impl TextureLoader for LruTextures {
         if frame.is_none() && options.minification == egui::TextureFilter::Linear && options.mipmap_mode.is_none() {
             options.mipmap_mode = Some(egui::TextureFilter::Linear);
         }
-        let key = (base.to_string(), options);
+        let key = (tex_key, options);
         let shown = {
             let mut cache = self.cache.lock().expect("textures");
             match cache.get_mut(&key) {
@@ -403,7 +408,7 @@ impl TextureLoader for LruTextures {
                 if image.pixels.len() > 512 * 512 {
                     tex_opts.mipmap_mode = None;
                 }
-                let handle = ctx.load_texture(base, image, tex_opts);
+                let handle = ctx.load_texture(&key.0, image, tex_opts);
                 let texture = SizedTexture::from_handle(&handle);
                 let mut gone_clips = HashSet::new();
                 let still_used: HashSet<String> = {
@@ -413,7 +418,7 @@ impl TextureLoader for LruTextures {
                     if gone_clips.is_empty() {
                         HashSet::new()
                     } else {
-                        cache.iter().filter_map(|((u, _), tex)| if tex.frame.is_some() { Some(u.clone()) } else { gif_base(u).map(String::from) }).collect()
+                        cache.iter().filter_map(|((u, _), tex)| if tex.frame.is_some() { Some(clip_of_tex_key(u).to_string()) } else { gif_base(u).map(String::from) }).collect()
                     }
                 };
                 for b in gone_clips.difference(&still_used) {
@@ -433,7 +438,10 @@ impl TextureLoader for LruTextures {
         let base = crate::video::split_frame_uri(uri).map(|(b, _)| b).unwrap_or(uri);
         // (A clip's texture goes by its key.)
         let clip = crate::video::clip_key(base);
-        self.cache.lock().expect("textures").retain(|(u, _), _| u != base && *u != clip);
+        self.cache.lock().expect("textures").retain(|(u, _), _| {
+            let k = clip_of_tex_key(u);
+            k != base && k != clip
+        });
     }
 
     fn forget_all(&self) {
@@ -600,12 +608,13 @@ impl NetImages {
             .expect("image runtime");
         let client = reqwest::Client::builder()
             .user_agent(concat!("Ferrite/", env!("CARGO_PKG_VERSION")))
+            .redirect(discord::http::https_only_redirects())
             .timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(MAX_CONCURRENT)
             .build()
             .expect("image client");
         let root = directories::ProjectDirs::from("dev", "Ferrite", "Ferrite").map(|d| d.cache_dir().to_path_buf());
-        let disk = root.as_ref().map(|r| r.join(DISK_DIR)).filter(|d| std::fs::create_dir_all(d).is_ok());
+        let disk = root.as_ref().map(|r| r.join(DISK_DIR)).filter(|d| crate::cache::ensure_private_dir(d).is_ok());
         if let Some(d) = disk.clone() {
             let old = root.map(|r| r.join("img-v1"));
             let _ = std::thread::Builder::new().name("rustcord-cache-prune".into()).spawn(move || {

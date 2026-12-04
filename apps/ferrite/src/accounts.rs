@@ -128,7 +128,7 @@ impl Saved {
         };
         store_token(id, &token);
         if let (Some(old), Some(new)) = (config_dir(), config_folder(id)) {
-            let _ = std::fs::create_dir_all(&new);
+            let _ = crate::cache::ensure_private_dir(&new);
             for name in ["nav.json", "presence.json"] {
                 let _ = std::fs::copy(old.join(name), new.join(name));
             }
@@ -143,7 +143,7 @@ impl Saved {
 
     pub fn save(&self) {
         let Some(dir) = config_dir() else { return };
-        let _ = std::fs::create_dir_all(&dir);
+        let _ = crate::cache::ensure_private_dir(&dir);
         if let Ok(json) = serde_json::to_vec_pretty(self) {
             let tmp = dir.join("accounts.json.tmp");
             if std::fs::write(&tmp, json).is_ok() {

@@ -73,7 +73,7 @@ pub struct Typist {
 pub enum ListItem {
     /// A role group ("online"/"offline" or a role id) and how many are in it.
     Group { id: String, count: u32 },
-    Member { user: User, nick: Option<String>, roles: Vec<Id>, styles: Option<DisplayNameStyle>, presence: Presence },
+    Member { user: User, nick: Option<String>, roles: Vec<Id>, styles: Option<DisplayNameStyle>, boosting: bool, presence: Presence },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -116,6 +116,7 @@ fn parse_list_item(v: &Value) -> Option<ListItem> {
         nick: m["nick"].as_str().map(String::from),
         roles: ids(&m["roles"]),
         styles: member_styles(m),
+        boosting: m["premium_since"].as_str().is_some_and(|s| !s.is_empty()),
         presence,
     })
 }
@@ -1375,7 +1376,7 @@ impl Store {
         // Keep the shared presence/user/member caches warm from the list.
         let mut fresh_members = Vec::new();
         for item in list.items.iter().flatten() {
-            if let ListItem::Member { user, presence, nick, roles, styles } = item {
+            if let ListItem::Member { user, presence, nick, roles, styles, .. } = item {
                 fresh_presences.push((user.clone(), presence.clone()));
                 fresh_members.push((user.id, MemberInfo { nick: nick.clone(), roles: roles.clone(), styles: styles.clone() }));
             }

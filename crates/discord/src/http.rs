@@ -330,16 +330,31 @@ fn discord_headers() -> reqwest::header::HeaderMap {
     h
 }
 
+/// Follow redirects only to `https://` URLs (prevents TLS downgrade).
+pub fn https_only_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            attempt.error("too many redirects")
+        } else if attempt.url().scheme() != "https" {
+            attempt.error("refusing non-https redirect")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
 impl Http {
     pub fn new(token: Option<String>) -> Self {
         let client = Client::builder()
             .user_agent(crate::fingerprint::user_agent())
             .default_headers(discord_headers())
+            .redirect(https_only_redirects())
             .timeout(Duration::from_secs(30))
             .build()
             .expect("failed to build HTTP client");
         let plain = Client::builder()
             .user_agent(concat!("Ferrite/", env!("CARGO_PKG_VERSION")))
+            .redirect(https_only_redirects())
             .timeout(Duration::from_secs(60))
             .build()
             .expect("failed to build HTTP client");

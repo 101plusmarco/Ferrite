@@ -500,9 +500,17 @@ pub struct ProfileBadge {
     pub link: Option<String>,
 }
 
+fn is_safe_asset_hash(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 impl ProfileBadge {
     pub fn icon_url(&self) -> String {
-        format!("https://cdn.discordapp.com/badge-icons/{}.png", self.icon)
+        if is_safe_asset_hash(&self.icon) {
+            format!("https://cdn.discordapp.com/badge-icons/{}.png", self.icon)
+        } else {
+            String::new()
+        }
     }
 }
 
@@ -751,7 +759,7 @@ impl User {
         }
         let tag = pg.tag.clone().filter(|t| !t.is_empty())?;
         let badge = match (pg.identity_guild_id, &pg.badge) {
-            (Some(g), Some(b)) => Some(format!("https://cdn.discordapp.com/guild-tag-badges/{g}/{b}.png?size=32")),
+            (Some(g), Some(b)) if is_safe_asset_hash(b) => Some(format!("https://cdn.discordapp.com/guild-tag-badges/{g}/{b}.png?size=32")),
             _ => None,
         };
         Some((tag, badge))
@@ -808,6 +816,8 @@ pub struct Role {
     pub unicode_emoji: Option<String>,
     /// Bot / booster roles: Discord assigns these, nobody can by hand.
     pub managed: bool,
+    /// Shown separately in the member list (Discord hides the owner crown if a hoisted admin role exists).
+    pub hoist: bool,
     /// Anyone may @mention it (otherwise only with Mention Everyone).
     pub mentionable: bool,
     /// What kind of managed role it is (`tags`).

@@ -140,7 +140,11 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
         ctx.request_repaint();
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(60)).user_agent("Ferrite").build() else { return };
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(discord::http::https_only_redirects())
+        .timeout(Duration::from_secs(60))
+        .user_agent("Ferrite")
+        .build() else { return };
     // The program the last update moved aside (it was running then).
     let _ = std::fs::remove_file(dir.join("ferrite.old"));
     let mut next = Instant::now() + first;
@@ -208,7 +212,7 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
 
     log::info!("updater: downloading Ferrite {version}");
     let updates_dir = dir.join("updates");
-    let _ = std::fs::create_dir_all(&updates_dir);
+    let _ = crate::cache::ensure_private_dir(&updates_dir);
     let file = updates_dir.join(&name);
     let mut response = client.get(&url).timeout(Duration::from_secs(30 * 60)).send().await.and_then(|r| r.error_for_status()).map_err(failed)?;
     let total = response.content_length().unwrap_or(size);

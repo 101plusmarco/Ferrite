@@ -25,11 +25,14 @@ pub enum TrayAction {
 #[cfg(windows)]
 pub use win::{is_foreground, notify, remove, round_corners, set_badge, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus};
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use linux_tray::{remove, start};
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn remove() {}
 #[cfg(not(windows))]
 pub fn round_corners(_: isize) {}
@@ -82,6 +85,81 @@ pub enum Badge {
     Dot,
     /// This many mentions and DMs.
     Count(u32),
+}
+
+#[cfg(target_os = "linux")]
+#[allow(deprecated)]
+mod linux_tray {
+    use super::TrayAction;
+    use gtk::gdk_pixbuf::prelude::PixbufLoaderExt;
+    use gtk::prelude::*;
+    use std::cell::RefCell;
+    use std::sync::mpsc::{Receiver, Sender};
+
+    thread_local! {
+        static TRAY: RefCell<Option<(gtk::StatusIcon, gtk::Menu)>> = const { RefCell::new(None) };
+    }
+
+    pub fn start(ctx: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
+        if !crate::linux::is_ready() {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let send = move |tx: &Sender<TrayAction>, ctx: &eframe::egui::Context, action: TrayAction| {
+            let _ = tx.send(action);
+            ctx.request_repaint();
+        };
+
+        let icon = gtk::StatusIcon::new();
+        let loader = gtk::gdk_pixbuf::PixbufLoader::new();
+        if loader.write(include_bytes!("../assets/icon-256.png")).is_ok() && loader.close().is_ok() {
+            if let Some(pb) = loader.pixbuf() {
+                icon.set_from_pixbuf(Some(&pb));
+            }
+        }
+        icon.set_tooltip_text(Some("Ferrite"));
+        icon.set_visible(true);
+
+        let menu = gtk::Menu::new();
+        let add_item = |label: &str, action: TrayAction| {
+            let item = gtk::MenuItem::with_label(label);
+            let tx = tx.clone();
+            let ctx = ctx.clone();
+            item.connect_activate(move |_| send(&tx, &ctx, action));
+            menu.append(&item);
+        };
+        add_item("Open Ferrite", TrayAction::Open);
+        add_item("About", TrayAction::About);
+        menu.append(&gtk::SeparatorMenuItem::new());
+        add_item("Restart", TrayAction::Restart);
+        add_item("Reset Ferrite", TrayAction::Reset);
+        menu.append(&gtk::SeparatorMenuItem::new());
+        add_item("Quit", TrayAction::Quit);
+        menu.show_all();
+
+        {
+            let tx = tx.clone();
+            let ctx = ctx.clone();
+            icon.connect_activate(move |_| send(&tx, &ctx, TrayAction::Open));
+        }
+        {
+            let menu_popup = menu.clone();
+            icon.connect_popup_menu(move |_, button, activate_time| {
+                menu_popup.popup_easy(button, activate_time);
+            });
+        }
+
+        TRAY.with(|slot| *slot.borrow_mut() = Some((icon, menu)));
+        Some(rx)
+    }
+
+    pub fn remove() {
+        TRAY.with(|slot| {
+            if let Some((icon, _)) = slot.borrow_mut().take() {
+                icon.set_visible(false);
+            }
+        });
+    }
 }
 
 #[cfg(windows)]

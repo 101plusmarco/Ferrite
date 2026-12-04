@@ -489,11 +489,16 @@ impl RustCord {
         let mut sub_open = ctx.data(|d| d.get_temp::<bool>(sub_id).unwrap_or(false));
         let mut sched_row = Rect::NOTHING;
         const W: f32 = 185.0;
-        let menu = egui::Area::new(egui::Id::new("plus_menu"))
+        let menu_id = egui::Id::new("plus_menu");
+        let first_pass = ctx.memory(|m| m.area_rect(menu_id).is_none());
+        let menu = egui::Area::new(menu_id)
             .order(Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
             .fixed_pos(button.left_top() + vec2(0.0, -8.0))
             .show(ctx, |ui| {
+                if first_pass {
+                    ctx.request_discard("plus menu placement");
+                }
                 Frame::none()
                     .fill(t.bg_floating)
                     .rounding(8.0)

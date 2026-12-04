@@ -28,7 +28,11 @@ const MAX_FRAMES: usize = 72;
 /// plays every tile in view at once.
 const MAX_THUMB_FRAMES: usize = 36;
 /// Global memory cap across all decoded animation clips.
-const CLIP_BUDGET: usize = 40 * 1024 * 1024;
+const CLIP_BUDGET: usize = 128 * 1024 * 1024;
+/// Upper bound on source frames read from a single GIF/APNG/WebP (Collected decimates in place).
+const MAX_DECODE_FRAMES: usize = 2048;
+/// Never evict a clip that was drawn within this window (prevents multi-layer profile effects thrashing).
+const ACTIVE_GRACE: Duration = Duration::from_secs(2);
 const THUMB_TAG: &str = "@thumb=";
 
 /// The key of `url`'s clip decoded for a tile `w`×`h` px (rounded up to 32 so
@@ -37,6 +41,13 @@ const THUMB_TAG: &str = "@thumb=";
 pub fn thumb_key(url: &str, w: f32, h: f32) -> String {
     let up = |v: f32| ((v.max(32.0) / 32.0).ceil() as usize * 32).min(MAX_W.max(MAX_H));
     format!("{url}{THUMB_TAG}{}x{}", up(w), up(h))
+}
+
+/// Key for a profile effect layer decoded at the card's pixel width (rounded to 32 px),
+/// keeping at most 48 frames so effects use less RAM.
+pub fn effect_key(url: &str, w: f32, h: f32) -> String {
+    let up = |v: f32, cap: usize| ((v.max(64.0) / 32.0).ceil() as usize * 32).min(cap);
+    format!("{url}#effect={}x{}", up(w, 360), up(h, 620))
 }
 
 /// (largest width, largest height, most frames) a GIF or MP4 clip is decoded to.
@@ -48,6 +59,11 @@ fn decode_limits(key: &str) -> (usize, usize, usize) {
 /// thumbnail's.
 fn decode_limits_within(key: &str, normal: (usize, usize)) -> (usize, usize, usize) {
     let fragment = key.rsplit('#').next().unwrap_or("");
+    if let Some(dims) = fragment.strip_prefix("effect=") {
+        if let Some((w, h)) = dims.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))) {
+            return (usize::min(w, normal.0), usize::min(h, normal.1), 48);
+        }
+    }
     let thumb = fragment.rsplit_once(THUMB_TAG).and_then(|(_, s)| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.trim_end_matches('~').parse().ok()?)));
     match thumb {
         Some((w, h)) => (usize::min(w, MAX_W), usize::min(h, MAX_W), MAX_THUMB_FRAMES),
@@ -109,31 +125,76 @@ impl Packed {
         let (ys, rest) = data.split_at_mut(w * h);
         let (us, rest) = rest.split_at_mut(cw * ch);
         let (vs, alphas) = rest.split_at_mut(cw * ch);
-        for (y, px) in ys.iter_mut().zip(&img.pixels) {
-            *y = ((77 * px.r() as u32 + 150 * px.g() as u32 + 29 * px.b() as u32) >> 8) as u8;
-        }
-        if alpha {
-            for (a, px) in alphas.iter_mut().zip(&img.pixels) {
-                *a = px.a();
+        // un-premultiply color when alpha is present so transparent pixels and faint glows keep full chroma
+        let unpre = |c: u8, a: u8| -> u8 {
+            if a == 255 {
+                c
+            } else if a == 0 {
+                0
+            } else {
+                (((c as u32) * 255 + (a as u32) / 2) / a as u32).min(255) as u8
             }
-        }
-        for cy in 0..ch {
-            for cx in 0..cw {
-                // Average the (up to) four pixels this colour sample covers.
-                let (mut r, mut g, mut b, mut n) = (0i32, 0i32, 0i32, 0i32);
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let (x, y) = (cx * 2 + dx, cy * 2 + dy);
-                    if x < w && y < h {
-                        let p = img.pixels[y * w + x];
-                        r += p.r() as i32;
-                        g += p.g() as i32;
-                        b += p.b() as i32;
-                        n += 1;
+        };
+        if alpha {
+            for ((y, a_out), px) in ys.iter_mut().zip(alphas.iter_mut()).zip(&img.pixels) {
+                let a = px.a();
+                *a_out = a;
+                if a == 0 {
+                    *y = 0;
+                } else {
+                    let (r, g, b) = (unpre(px.r(), a) as u32, unpre(px.g(), a) as u32, unpre(px.b(), a) as u32);
+                    *y = ((77 * r + 150 * g + 29 * b) >> 8) as u8;
+                }
+            }
+            for cy in 0..ch {
+                for cx in 0..cw {
+                    // alpha-weighted chroma average so transparent neighbors don't wash out edges/particles
+                    let (mut r, mut g, mut b, mut wsum) = (0i32, 0i32, 0i32, 0i32);
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let (x, y) = (cx * 2 + dx, cy * 2 + dy);
+                        if x < w && y < h {
+                            let p = img.pixels[y * w + x];
+                            let a = p.a();
+                            if a > 0 {
+                                let aw = a as i32;
+                                r += unpre(p.r(), a) as i32 * aw;
+                                g += unpre(p.g(), a) as i32 * aw;
+                                b += unpre(p.b(), a) as i32 * aw;
+                                wsum += aw;
+                            }
+                        }
+                    }
+                    if wsum == 0 {
+                        us[cy * cw + cx] = 128;
+                        vs[cy * cw + cx] = 128;
+                    } else {
+                        let (r, g, b) = (r / wsum, g / wsum, b / wsum);
+                        us[cy * cw + cx] = (((-43 * r - 85 * g + 128 * b) >> 8) + 128).clamp(0, 255) as u8;
+                        vs[cy * cw + cx] = (((128 * r - 107 * g - 21 * b) >> 8) + 128).clamp(0, 255) as u8;
                     }
                 }
-                let (r, g, b) = (r / n, g / n, b / n);
-                us[cy * cw + cx] = (((-43 * r - 85 * g + 128 * b) >> 8) + 128).clamp(0, 255) as u8;
-                vs[cy * cw + cx] = (((128 * r - 107 * g - 21 * b) >> 8) + 128).clamp(0, 255) as u8;
+            }
+        } else {
+            for (y, px) in ys.iter_mut().zip(&img.pixels) {
+                *y = ((77 * px.r() as u32 + 150 * px.g() as u32 + 29 * px.b() as u32) >> 8) as u8;
+            }
+            for cy in 0..ch {
+                for cx in 0..cw {
+                    let (mut r, mut g, mut b, mut n) = (0i32, 0i32, 0i32, 0i32);
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let (x, y) = (cx * 2 + dx, cy * 2 + dy);
+                        if x < w && y < h {
+                            let p = img.pixels[y * w + x];
+                            r += p.r() as i32;
+                            g += p.g() as i32;
+                            b += p.b() as i32;
+                            n += 1;
+                        }
+                    }
+                    let (r, g, b) = (r / n, g / n, b / n);
+                    us[cy * cw + cx] = (((-43 * r - 85 * g + 128 * b) >> 8) + 128).clamp(0, 255) as u8;
+                    vs[cy * cw + cx] = (((128 * r - 107 * g - 21 * b) >> 8) + 128).clamp(0, 255) as u8;
+                }
             }
         }
         Self { w, h, data: data.into_boxed_slice() }
@@ -149,17 +210,28 @@ impl Packed {
         for y in 0..h {
             let row = (y / 2) * cw;
             for x in 0..w {
-                let l = ys[y * w + x] as i32;
-                let u = us[row + x / 2] as i32 - 128;
-                let v = vs[row + x / 2] as i32 - 128;
-                let r = (l + ((359 * v) >> 8)).clamp(0, 255) as u8;
-                let g = (l - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
-                let b = (l + ((454 * u) >> 8)).clamp(0, 255) as u8;
-                pixels.push(match alphas.get(y * w + x) {
-                    // (Premultiplied: colour never above its alpha.)
-                    Some(&a) => egui::Color32::from_rgba_premultiplied(r.min(a), g.min(a), b.min(a), a),
-                    None => egui::Color32::from_rgb(r, g, b),
-                });
+                let idx = y * w + x;
+                if let Some(&a) = alphas.get(idx) {
+                    if a == 0 {
+                        pixels.push(egui::Color32::TRANSPARENT);
+                        continue;
+                    }
+                    let l = ys[idx] as i32;
+                    let u = us[row + x / 2] as i32 - 128;
+                    let v = vs[row + x / 2] as i32 - 128;
+                    let r = (l + ((359 * v) >> 8)).clamp(0, 255) as u8;
+                    let g = (l - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
+                    let b = (l + ((454 * u) >> 8)).clamp(0, 255) as u8;
+                    pixels.push(egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+                } else {
+                    let l = ys[idx] as i32;
+                    let u = us[row + x / 2] as i32 - 128;
+                    let v = vs[row + x / 2] as i32 - 128;
+                    let r = (l + ((359 * v) >> 8)).clamp(0, 255) as u8;
+                    let g = (l - ((88 * u + 183 * v) >> 8)).clamp(0, 255) as u8;
+                    let b = (l + ((454 * u) >> 8)).clamp(0, 255) as u8;
+                    pixels.push(egui::Color32::from_rgb(r, g, b));
+                }
             }
         }
         ColorImage { size: [w, h], pixels }
@@ -419,10 +491,20 @@ pub fn frame_uri(url: &str, playing: bool) -> Option<String> {
     current_frame(CTX.get()?, url, playing)
 }
 
-/// `x.mp4#vframe=3` → (`x.mp4`, 3).
+/// `x.mp4#vframe=3` or `x.png#vframe=3@s1` → (`x.mp4`, 3).
 pub fn split_frame_uri(uri: &str) -> Option<(&str, usize)> {
-    let (base, n) = uri.rsplit_once(FRAME_TAG)?;
-    Some((base, n.parse().ok()?))
+    let (base, idx, _) = split_frame_slot(uri)?;
+    Some((base, idx))
+}
+
+/// `x.png#vframe=3@s1` → (`x.png`, 3, Some("s1")).
+pub fn split_frame_slot(uri: &str) -> Option<(&str, usize, Option<&str>)> {
+    let (base, rest) = uri.rsplit_once(FRAME_TAG)?;
+    let (n, slot) = match rest.split_once('@') {
+        Some((n, s)) => (n, Some(s)),
+        None => (rest, None),
+    };
+    Some((base, n.parse().ok()?, slot))
 }
 
 /// URI of the frame of `url` to draw right now, once the clip is decoded
@@ -430,6 +512,85 @@ pub fn split_frame_uri(uri: &str) -> Option<(&str, usize)> {
 /// decode on first call, and schedules the next redraw while playing.
 pub fn current_frame(ctx: &egui::Context, url: &str, playing: bool) -> Option<String> {
     frame_of(ctx, url, playing, None)
+}
+
+/// Decode readiness of a clip (for multi-layer effects that start together).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ready {
+    Loading,
+    Ready,
+    Failed,
+}
+
+/// Ensure `url` is downloaded and decoded (or re-decoding if its frames were
+/// released), without scheduling repaints or faking readiness on a still.
+pub fn prepare(ctx: &egui::Context, url: &str) -> Ready {
+    let Some(loader) = LOADER.get() else { return Ready::Loading };
+    let key = clip_key(url);
+    let url = key.as_ref();
+    enum Action {
+        Done(Ready),
+        Redecode,
+        Start,
+    }
+    let action = match loader.clips.lock() {
+        Ok(mut clips) => match clips.get_mut(url) {
+            Some(State::Ready(_, played)) => {
+                *played = Instant::now();
+                Action::Done(Ready::Ready)
+            }
+            Some(State::Released(_, decoding)) => {
+                if *decoding { Action::Done(Ready::Loading) } else { Action::Redecode }
+            }
+            Some(State::Decoding) => Action::Done(Ready::Loading),
+            Some(State::Failed(_)) => Action::Done(Ready::Failed),
+            None => Action::Start,
+        },
+        Err(_) => return Ready::Failed,
+    };
+    match action {
+        Action::Done(r) => r,
+        Action::Redecode => {
+            loader.redecode(ctx, url);
+            Ready::Loading
+        }
+        Action::Start => {
+            let _ = ctx.try_load_image(&format!("{url}{FRAME_TAG}0"), SizeHint::default());
+            Ready::Loading
+        }
+    }
+}
+
+/// Total duration of a decoded clip in ms, if ready.
+pub fn duration_ms(url: &str) -> Option<u64> {
+    let loader = LOADER.get()?;
+    let key = clip_key(url);
+    let clips = loader.clips.lock().ok()?;
+    match clips.get(key.as_ref()) {
+        Some(State::Ready(c, _)) => c.ends_ms.last().copied(),
+        _ => None,
+    }
+}
+
+/// Like [`current_frame`] with `playing = true`, but stays `None` until the
+/// clip is fully decoded and actually animated (> 1 frame), so callers can
+/// keep showing a crisp static fallback without flashing frame 0 while re-decoding.
+pub fn animated_frame(ctx: &egui::Context, url: &str) -> Option<String> {
+    match prepare(ctx, url) {
+        Ready::Ready => {}
+        Ready::Loading | Ready::Failed => return None,
+    }
+    let loader = LOADER.get()?;
+    let key = clip_key(url);
+    let multi = loader
+        .clips
+        .lock()
+        .ok()
+        .is_some_and(|c| matches!(c.get(key.as_ref()), Some(State::Ready(clip, _)) if clip.len() > 1));
+    if !multi {
+        return None;
+    }
+    frame_of(ctx, url, true, None)
 }
 
 /// [`current_frame`] for a clip on a clock of its own (a profile effect's
@@ -450,17 +611,20 @@ fn frame_of(ctx: &egui::Context, url: &str, playing: bool, own_clock: Option<(u6
             if playing {
                 *played = Instant::now();
             }
-            Some((c.clone(), false))
+            Some((c.clone(), false, false))
         }
-        State::Released(c, decoding) => Some((c.clone(), playing && !*decoding)),
+        State::Released(c, decoding) => Some((c.clone(), playing && !*decoding, true)),
         _ => None,
     });
     let clip = match state {
-        Some(Some((c, redecode))) => {
-            // Its frames were released and it plays again: decode it again
-            // (the still shows until then).
+        Some(Some((c, redecode, released))) => {
+            // Its frames were released and it plays again: decode it again.
             if redecode {
                 loader.redecode(ctx, url);
+            }
+            // for timed layers (profile effects), wait for real frames instead of flashing frame 0
+            if released && own_clock.is_some() {
+                return None;
             }
             c
         }
@@ -521,7 +685,7 @@ fn enforce_clip_budget(clips: &mut HashMap<String, State>) {
     let mut ready: Vec<(Instant, String, usize)> = clips
         .iter()
         .filter_map(|(k, s)| match s {
-            State::Ready(c, t) if c.len() > 1 => Some((*t, k.clone(), c.byte_size())),
+            State::Ready(c, t) if c.len() > 1 && t.elapsed() >= ACTIVE_GRACE => Some((*t, k.clone(), c.byte_size())),
             _ => None,
         })
         .collect();
@@ -957,7 +1121,7 @@ fn decode_gif(bytes: &[u8], (max_w, max_h, max_frames): (usize, usize, usize)) -
     use image::AnimationDecoder;
     let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
     let mut out = Collected::new(max_frames);
-    for f in decoder.into_frames().take(max_frames * 4) {
+    for f in decoder.into_frames().take(MAX_DECODE_FRAMES) {
         let f = f.map_err(|e| e.to_string())?;
         let (num, den) = f.delay().numer_denom_ms();
         // Browsers (and Discord) treat tiny GIF delays as 100 ms.
@@ -974,11 +1138,17 @@ fn decode_gif(bytes: &[u8], (max_w, max_h, max_frames): (usize, usize, usize)) -
 /// the limits, with timing.
 fn decode_frames(frames: image::Frames<'_>, (max_w, max_h, max_frames): (usize, usize, usize)) -> Result<Clip, String> {
     let mut out = Collected::new(max_frames);
-    for f in frames.take(max_frames * 4) {
+    // accumulate fractional ms so 30/60fps APNGs don't drift against Discord's layer durations
+    let mut acc_ms = 0.0f64;
+    let mut prev_ms = 0u64;
+    for f in frames.take(MAX_DECODE_FRAMES) {
         let f = f.map_err(|e| e.to_string())?;
         let (num, den) = f.delay().numer_denom_ms();
-        let ms = if den == 0 { 40 } else { (num / den.max(1)) as u64 };
-        let ms = ms.max(16);
+        let exact = if den == 0 { 40.0 } else { (num as f64 / den as f64).max(16.0) };
+        acc_ms += exact;
+        let next_ms = acc_ms.round() as u64;
+        let ms = next_ms.saturating_sub(prev_ms).max(1);
+        prev_ms = prev_ms.saturating_add(ms);
         let buf = f.into_buffer();
         let (w, h) = (buf.width() as usize, buf.height() as usize);
         out.push(scale_within(w, h, buf.into_raw(), max_w, max_h), ms);
@@ -1038,16 +1208,36 @@ fn decode_webp(bytes: &[u8], limits: (usize, usize, usize)) -> Result<Clip, Stri
     decode_frames(decoder.into_frames(), limits)
 }
 
-fn scale_within(w: usize, h: usize, rgba: Vec<u8>, max_w: usize, max_h: usize) -> ColorImage {
+fn scale_within(w: usize, h: usize, mut rgba: Vec<u8>, max_w: usize, max_h: usize) -> ColorImage {
     let scale = (max_w as f32 / w as f32).min(max_h as f32 / h as f32);
     if scale >= 1.0 {
         return ColorImage::from_rgba_unmultiplied([w, h], &rgba);
     }
     let (nw, nh) = (((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1));
+    let has_alpha = rgba.chunks_exact(4).any(|p| p[3] < 255);
+    if has_alpha {
+        // premultiply before resizing so transparent (0,0,0,0) pixels don't bleed black into edges
+        for px in rgba.chunks_exact_mut(4) {
+            let a = px[3] as u16;
+            px[0] = ((px[0] as u16 * a + 127) / 255) as u8;
+            px[1] = ((px[1] as u16 * a + 127) / 255) as u8;
+            px[2] = ((px[2] as u16 * a + 127) / 255) as u8;
+        }
+    }
     match image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
         Some(img) => {
-            let small = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
-            ColorImage::from_rgba_unmultiplied([nw as usize, nh as usize], small.as_raw())
+            let mut small = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle).into_raw();
+            if has_alpha {
+                for px in small.chunks_exact_mut(4) {
+                    let a = px[3];
+                    px[0] = px[0].min(a);
+                    px[1] = px[1].min(a);
+                    px[2] = px[2].min(a);
+                }
+                ColorImage::from_rgba_premultiplied([nw as usize, nh as usize], &small)
+            } else {
+                ColorImage::from_rgba_unmultiplied([nw as usize, nh as usize], &small)
+            }
         }
         None => ColorImage::new([1, 1], egui::Color32::TRANSPARENT),
     }
@@ -1067,6 +1257,15 @@ mod tests {
             // (Premultiplied: a clear pixel has no colour left.)
             assert!(b.r() <= b.a() && b.g() <= b.a() && b.b() <= b.a());
         }
+        // sparse colored pixel next to transparent pixels keeps its chroma instead of washing out
+        let mut sparse = vec![egui::Color32::TRANSPARENT; 4];
+        sparse[0] = egui::Color32::from_rgb(255, 220, 0);
+        sparse[1] = egui::Color32::from_rgba_unmultiplied(0, 220, 255, 40);
+        let back = Packed::pack(&ColorImage { size: [2, 2], pixels: sparse.clone() }).unpack();
+        assert_eq!(back.pixels[2], egui::Color32::TRANSPARENT);
+        assert_eq!(back.pixels[3], egui::Color32::TRANSPARENT);
+        assert!(back.pixels[0].r() > 210 && back.pixels[0].g() > 170, "{:?}", back.pixels[0]);
+        assert_eq!(back.pixels[1].a(), 40);
         // A long clip keeps at most the frames asked for, and its full length.
         let mut c = Collected::new(4);
         for _ in 0..10 {

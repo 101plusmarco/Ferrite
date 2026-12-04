@@ -313,7 +313,7 @@ impl VoiceUi {
         self.apply();
         let Some(path) = Self::path() else { return };
         if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            let _ = crate::cache::ensure_private_dir(dir);
         }
         if let Ok(s) = serde_json::to_string_pretty(&self.prefs) {
             let _ = std::fs::write(path, s);
@@ -893,7 +893,7 @@ impl RustCord {
         }
         let wait = REJOIN_BACKOFF[v.attempt];
         v.attempt += 1;
-        let streaming = self.go_live.is_some() || self.watching.is_some();
+        let streaming = self.go_live.is_some() || !self.watching.is_empty();
         let Some(v) = self.voice.as_mut() else { return };
         log::info!("voice: rejoin {} in {:?}: {why}", v.attempt, wait);
         // Stop the old call; its late events belong to an old generation.
@@ -1217,11 +1217,16 @@ impl RustCord {
         let server = v.server.as_ref().map(|(_, e)| endpoint_name(e)).filter(|s| !s.is_empty());
         let (connected, last) = (v.connected, v.ping);
         let average = (!pings.is_empty()).then(|| pings.iter().map(|(_, ms)| u64::from(*ms)).sum::<u64>() / pings.len() as u64);
-        let area = egui::Area::new(egui::Id::new("voice_stats"))
+        let area_id = egui::Id::new("voice_stats");
+        let first_pass = ctx.memory(|m| m.area_rect(area_id).is_none());
+        let area = egui::Area::new(area_id)
             .order(Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
             .fixed_pos(pos2(panel.left() - 6.0, panel.top() - 14.0))
             .show(ctx, |ui| {
+                if first_pass {
+                    ctx.request_discard("voice stats placement");
+                }
                 Frame::none()
                     .fill(t.bg_floating)
                     .rounding(10.0)

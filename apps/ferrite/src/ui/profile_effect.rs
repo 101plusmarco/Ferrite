@@ -80,8 +80,15 @@ impl RustCord {
         canvas.set_clip_rect(rect.intersect(ui.clip_rect()));
         // As wide as the card, as tall as the picture's shape makes it.
         let draw = |canvas: &Ui, uri: String, layer: Option<&Value>| {
-            let size = egui::Image::new(uri.clone()).load_for_size(&ctx, rect.size()).ok().and_then(|p| p.size()).unwrap_or(vec2(450.0, 880.0));
-            let offset = layer.map_or(vec2(0.0, 0.0), |l| vec2(l["position"]["x"].as_f64().unwrap_or(0.0) as f32, l["position"]["y"].as_f64().unwrap_or(0.0) as f32));
+            let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(uri.clone()).load_for_size(&ctx, rect.size()) else {
+                return;
+            };
+            let size = texture.size;
+            let offset = layer.map_or(vec2(0.0, 0.0), |l| {
+                let ref_w = l["width"].as_f64().filter(|w| *w > 0.0).unwrap_or(450.0) as f32;
+                let scale = rect.width() / ref_w;
+                vec2(l["position"]["x"].as_f64().unwrap_or(0.0) as f32 * scale, l["position"]["y"].as_f64().unwrap_or(0.0) as f32 * scale)
+            });
             let at = Rect::from_min_size(rect.min + offset, vec2(rect.width(), rect.width() * size.y / size.x.max(1.0)));
             egui::Image::new(uri).tint(tint).paint_at(canvas, at);
         };
@@ -97,28 +104,52 @@ impl RustCord {
             return;
         }
 
-        // The clock starts once every layer is ready to play.
+        // Start the clock once every layer is decoded (or failed), and keep it
+        // running once started so evicting a finished intro never resets the effect.
         let now = ctx.input(|i| i.time);
+        let ppp = ctx.pixels_per_point();
+        let layer_key = |src: &str| crate::video::effect_key(src, rect.width() * ppp, rect.width() * 2.0 * ppp);
         let clock_id = egui::Id::new(("profile_effect_clock", slot));
-        let ready = layers.iter().filter_map(|l| l["src"].as_str()).all(|src| crate::video::frame_at(&ctx, src, 0, false).is_some());
-        let clock = ctx.data(|d| d.get_temp::<Clock>(clock_id)).filter(|c| ready && c.0 == sku.0 && c.1 == opening);
-        let Some((_, _, start)) = clock else {
-            ctx.data_mut(|d| d.insert_temp::<Clock>(clock_id, (sku.0, opening, now)));
-            return;
+        let existing = ctx.data(|d| d.get_temp::<Clock>(clock_id)).filter(|c| c.0 == sku.0 && c.1 == opening);
+        let start = match existing {
+            Some((_, _, start)) => start,
+            None => {
+                let mut any_loading = false;
+                let mut any_ready = false;
+                for src in layers.iter().filter_map(|l| l["src"].as_str()) {
+                    let key = layer_key(src);
+                    match crate::video::prepare(&ctx, &key) {
+                        crate::video::Ready::Ready => any_ready = true,
+                        crate::video::Ready::Loading => any_loading = true,
+                        crate::video::Ready::Failed => {}
+                    }
+                }
+                if any_loading || !any_ready {
+                    return;
+                }
+                ctx.data_mut(|d| d.insert_temp::<Clock>(clock_id, (sku.0, opening, now)));
+                now
+            }
         };
         let time = (now - start) * 1000.0 - INTRO_DELAY_MS;
         let mut wake: Option<f64> = None;
         for layer in layers {
             let Some(src) = layer["src"].as_str() else { continue };
+            let key = layer_key(src);
             let num = |key: &str| layer[key].as_f64().unwrap_or(0.0);
-            match phase(time, num("start"), num("duration"), layer["loop"].as_bool().unwrap_or(false), num("loopDelay")) {
+            let mut duration = num("duration");
+            if duration <= 0.0 {
+                duration = crate::video::duration_ms(&key).unwrap_or(0) as f64;
+            }
+            let looped = layer["loop"].as_bool().unwrap_or(false);
+            match phase(time, num("start"), duration, looped, num("loopDelay")) {
                 Phase::Showing { at, looping } => {
-                    if let Some(uri) = crate::video::frame_at(&ctx, src, at as u64, looping) {
-                        draw(&canvas, uri, Some(layer));
+                    if let Some(uri) = crate::video::frame_at(&ctx, &key, at as u64, looping) {
+                        draw(&canvas, format!("{uri}@s{slot}"), Some(layer));
                     }
                     // (A layer at its last frame asks for nothing: come back when it ends.)
-                    if !looping {
-                        wake = Some(wake.map_or(num("duration") - at, |w| w.min(num("duration") - at)));
+                    if !looping && duration > at {
+                        wake = Some(wake.map_or(duration - at, |w| w.min(duration - at)));
                     }
                 }
                 Phase::Hidden(Some(ms)) => wake = Some(wake.map_or(ms, |w| w.min(ms))),

@@ -136,16 +136,28 @@ fn account_root(account: Id) -> Option<PathBuf> {
     Some(cache_root()?.join("accounts").join(account.to_string()))
 }
 
+/// Create a directory and restrict it to the current user (0o700) on Unix
+/// so private settings, logs, and caches aren't world-readable on Linux/macOS.
+pub fn ensure_private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
 fn dir(account: Id) -> Option<PathBuf> {
     let d = account_root(account)?.join(MESSAGES_DIR);
-    std::fs::create_dir_all(&d).ok()?;
+    ensure_private_dir(&d).ok()?;
     Some(d)
 }
 
 /// Move a single-login version's snapshot and messages under its account.
 pub fn adopt_legacy(account: Id) {
     let (Some(root), Some(new)) = (cache_root(), account_root(account)) else { return };
-    if std::fs::create_dir_all(&new).is_err() {
+    if ensure_private_dir(&new).is_err() {
         return;
     }
     for name in [READY_FILE, MESSAGES_DIR] {
@@ -213,7 +225,7 @@ fn prune(d: &std::path::Path) {
 
 fn ready_path(account: Id) -> Option<PathBuf> {
     let root = account_root(account)?;
-    std::fs::create_dir_all(&root).ok()?;
+    ensure_private_dir(&root).ok()?;
     Some(root.join(READY_FILE))
 }
 

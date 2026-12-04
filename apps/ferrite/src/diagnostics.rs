@@ -86,7 +86,7 @@ pub fn init() {
     let names: &[&str] =
         if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() { &["ferrite-test.log"] } else { &["ferrite.log", "ferrite-2.log"] };
     let file = dir.and_then(|d| {
-        let _ = std::fs::create_dir_all(&d);
+        let _ = crate::cache::ensure_private_dir(&d);
         names.iter().find_map(|name| {
             let path = d.join(name);
             // The last run's log is kept once (`ferrite-previous.log`): a call that

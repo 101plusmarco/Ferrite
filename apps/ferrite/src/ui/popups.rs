@@ -842,6 +842,357 @@ impl RustCord {
             self.sticker_popout = None;
         }
     }
+
+    /// Discord's emoji popout: 288 px, 8 px right of the clicked emoji and
+    /// centered on it, 16 px padding, matching the original Discord client.
+    pub fn emoji_popout_ui(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.emoji_popout.as_ref() else { return };
+        let (emoji, channel, opened, show_more) = (p.emoji.clone(), p.channel, p.opened, p.show_more);
+        // follow the emoji while chat scrolls; close if it leaves view
+        let frame = ctx.cumulative_pass_nr();
+        let anchor = match ctx.data(|d| d.get_temp::<(Rect, u64)>(egui::Id::new("emoji_popout_anchor"))) {
+            Some((r, f)) if f + 1 >= frame => r,
+            _ if frame <= opened + 2 => p.anchor,
+            _ => {
+                self.emoji_popout = None;
+                return;
+            }
+        };
+        let t = self.theme.clone();
+        let here_guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        let nitro = self.store.me.as_ref().and_then(|u| u.premium_type).is_some_and(|pt| pt > 0);
+
+        let kind = match &emoji {
+            crate::features::ClickedEmoji::Unicode { .. } => EmojiKind::Unicode,
+            crate::features::ClickedEmoji::Custom { id, .. } => {
+                let mine = self.store.guilds.values().find(|g| g.guild.emojis.iter().any(|e| e.id == Some(*id)));
+                let joined_id = mine.map(|g| g.guild.id);
+                let ask = mine.map_or(true, |g| g.guild.features.as_ref().is_some_and(|f| f.iter().any(|f| f == "DISCOVERABLE")));
+                let tag = format!("emoji-source:{id}");
+                if ask {
+                    self.api_get_once(&tag, format!("/emojis/{id}/source"));
+                }
+                match self.api_result(&tag).cloned() {
+                    None if ask => EmojiKind::Loading,
+                    Some(Ok(v)) if v["type"].as_str() == Some("APPLICATION") => {
+                        let app_name = v["application"]["name"].as_str().unwrap_or("an app").to_string();
+                        EmojiKind::Application(app_name)
+                    }
+                    Some(Ok(v)) => {
+                        let public = v.get("guild").filter(|g| g.is_object()).cloned().or_else(|| v["id"].as_str().is_some().then_some(v));
+                        let gid = joined_id.or_else(|| public.as_ref().and_then(|g| serde_json::from_value::<Id>(g["id"].clone()).ok()));
+                        match gid {
+                            Some(guild) => EmojiKind::Guild { guild, joined: joined_id.is_some(), public },
+                            None => EmojiKind::Private,
+                        }
+                    }
+                    _ => match joined_id {
+                        Some(guild) => EmojiKind::Guild { guild, joined: true, public: None },
+                        None => EmojiKind::Private,
+                    },
+                }
+            }
+        };
+        let mine = match &kind {
+            EmojiKind::Guild { guild, .. } => self.store.guilds.get(guild).map(|g| (g.guild.name.clone(), g.guild.icon_url(64))),
+            _ => None,
+        };
+
+        const W: f32 = 288.0;
+        const PAD: f32 = 16.0;
+        const INNER: f32 = W - 2.0 * PAD;
+        let semibold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let (mut get_nitro, mut go_guild, mut toggle_more) = (false, None, false);
+
+        let (title, img_url, custom_id, animated) = match &emoji {
+            crate::features::ClickedEmoji::Custom { id, name, animated } => {
+                (format!(":{name}:"), super::emoji_img(*id, *animated, 96), Some(*id), *animated)
+            }
+            crate::features::ClickedEmoji::Unicode { seq } => {
+                let label = super::emoji_frecency::unicode_key(seq).map(|k| format!(":{k}:")).unwrap_or_else(|| seq.clone());
+                (label, crate::emoji::twemoji_url(seq), None, false)
+            }
+        };
+
+        let header = |ui: &mut Ui, text: &str| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let (r, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
+                egui::Image::new(img_url.clone()).fit_to_exact_size(vec2(48.0, 48.0)).paint_at(ui, r);
+                ui.vertical(|ui| {
+                    ui.set_width(INNER - 58.0);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.add(Label::new(RichText::new(&title).font(semibold(16.0)).color(t.header_primary)).truncate());
+                    ui.label(RichText::new(text).size(14.0).color(t.text_normal));
+                });
+            });
+        };
+        let button = |ui: &mut Ui, label: &str, fill: (Color32, Color32)| {
+            let (r, _) = ui.allocate_exact_size(vec2(INNER, 32.0), Sense::hover());
+            let b = ui.interact(r, ui.id().with(("emoji_popout_btn", label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(r, 8.0, if b.hovered() { fill.1 } else { fill.0 });
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, label, crate::style::medium(14.0), Color32::WHITE);
+            b.clicked()
+        };
+
+        let area = egui::Area::new(egui::Id::new("emoji_popout"))
+            .order(Order::Foreground)
+            .pivot(Align2::LEFT_CENTER)
+            .fixed_pos(pos2(anchor.right() + 8.0, anchor.center().y))
+            .constrain(true)
+            .show(ctx, |ui| {
+                Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).shadow(popup_shadow()).show(ui, |ui| {
+                    ui.set_width(W);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    match &kind {
+                        EmojiKind::Loading => {
+                            ui.add_space(34.0);
+                            ui.vertical_centered(|ui| ui.spinner());
+                            ui.add_space(34.0);
+                        }
+                        EmojiKind::Unicode => {
+                            Frame::none().inner_margin(PAD).show(ui, |ui| {
+                                ui.set_width(INNER);
+                                header(ui, "A default emoji. You can use this emoji everywhere on Discord");
+                            });
+                        }
+                        EmojiKind::Application(app_name) => {
+                            Frame::none().inner_margin(PAD).show(ui, |ui| {
+                                ui.set_width(INNER);
+                                header(ui, &format!("This emoji is from {app_name}."));
+                            });
+                        }
+                        EmojiKind::Private => {
+                            Frame::none().inner_margin(PAD).show(ui, |ui| {
+                                ui.set_width(INNER);
+                                header(ui, emoji_source_text(nitro, false, false, false, animated));
+                            });
+                        }
+                        EmojiKind::Guild { guild, joined, public } => {
+                            let here = here_guild == Some(*guild);
+                            Frame::none().inner_margin(PAD).show(ui, |ui| {
+                                ui.set_width(INNER);
+                                header(ui, emoji_source_text(nitro, *joined, here, public.is_some(), animated));
+                                if !nitro && (*joined || public.is_some()) {
+                                    ui.add_space(16.0);
+                                    get_nitro = button(ui, "Get Nitro", (Color32::from_rgb(0xa3, 0x5b, 0xdb), Color32::from_rgb(0x8f, 0x4a, 0xc9)));
+                                }
+                            });
+                            let card = match (public, &mine) {
+                                (Some(g), _) => Some((
+                                    g["name"].as_str().unwrap_or("").to_string(),
+                                    g["icon"].as_str().map(|h| format!("https://cdn.discordapp.com/icons/{guild}/{h}.png?size=64")),
+                                    g["approximate_presence_count"].as_u64(),
+                                )),
+                                (None, Some((name, icon))) => Some((name.clone(), icon.clone(), None)),
+                                (None, None) => None,
+                            };
+                            let Some((name, icon, online)) = card else { return };
+                            let bottom = egui::Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 };
+                            Frame::none().fill(t.bg_secondary).rounding(bottom).inner_margin(PAD).show(ui, |ui| {
+                                ui.set_width(INNER);
+                                let heading = if *joined { "This emoji is from" } else { "Get this emoji from" };
+                                ui.label(RichText::new(heading).size(14.0).color(t.text_muted));
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    let (r, icon_resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                                    match &icon {
+                                        Some(u) => egui::Image::new(u.as_str()).rounding(10.0).paint_at(ui, r),
+                                        None => {
+                                            ui.painter().rect_filled(r, 10.0, t.bg_primary);
+                                            ui.painter().text(r.center(), Align2::CENTER_CENTER, super::acronym(&name), FontId::proportional(12.0), t.header_primary);
+                                        }
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 0.0;
+                                        let name_resp = ui.add(Label::new(RichText::new(&name).font(semibold(16.0)).color(t.header_primary)).truncate().sense(Sense::click()));
+                                        if *joined {
+                                            let a = icon_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            let b = name_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            if a.clicked() || b.clicked() {
+                                                go_guild = Some(*guild);
+                                            }
+                                        }
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 0.0;
+                                            match online {
+                                                Some(n) => {
+                                                    ui.label(RichText::new(format!("{} Online", group_digits(n))).size(12.0).color(t.text_normal));
+                                                    let (d, _) = ui.allocate_exact_size(vec2(20.0, 12.0), Sense::hover());
+                                                    ui.painter().circle_filled(d.center(), 2.0, t.text_muted.gamma_multiply(0.5));
+                                                    ui.label(RichText::new("Discoverable Server").size(12.0).color(t.text_normal));
+                                                }
+                                                None => {
+                                                    ui.label(RichText::new("Invite-Only Server").size(12.0).color(t.text_normal));
+                                                }
+                                            }
+                                        });
+                                    });
+                                });
+                                let more: Vec<(Id, bool, String)> = public
+                                    .as_ref()
+                                    .and_then(|g| g["emojis"].as_array())
+                                    .map(|a| a.iter().filter_map(emoji_of).filter(|e| Some(e.0) != custom_id).take(12).collect())
+                                    .unwrap_or_default();
+                                if *joined || more.is_empty() {
+                                    return;
+                                }
+                                ui.add_space(8.0);
+                                toggle_more = ui
+                                    .horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        let l = ui.add(Label::new(RichText::new("Show More Emojis").font(semibold(12.0)).color(t.interactive_normal)).sense(Sense::click()));
+                                        let chevron = if show_more { "\u{E70D}" } else { "\u{E76C}" };
+                                        let c = ui.add(Label::new(RichText::new(chevron).font(icon_font(12.0)).color(t.interactive_normal)).sense(Sense::click()));
+                                        l.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || c.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                                    })
+                                    .inner;
+                                if show_more {
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = vec2(4.0, 8.0);
+                                        for (eid, anim, ename) in &more {
+                                            let (r, resp) = ui.allocate_exact_size(vec2(36.0, 32.0), Sense::hover());
+                                            let r = Rect::from_center_size(r.center(), vec2(28.0, 28.0));
+                                            let u = super::emoji_img(*eid, *anim && resp.hovered(), 64);
+                                            egui::Image::new(u).fit_to_exact_size(vec2(28.0, 28.0)).paint_at(ui, r);
+                                            resp.on_hover_text(format!(":{ename}:"));
+                                        }
+                                    });
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+        let mut close = false;
+        if toggle_more {
+            if let Some(p) = self.emoji_popout.as_mut() {
+                p.show_more = !p.show_more;
+            }
+        }
+        if get_nitro {
+            close = true;
+            self.open_store_page(crate::features::StorePage::Nitro);
+        }
+        if let Some(g) = go_guild {
+            close = true;
+            self.select_guild(Some(g));
+        }
+        if close || (area.response.clicked_elsewhere() && frame > opened + 1) || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.emoji_popout = None;
+        }
+    }
+
+    /// Discord's Keyboard Combos modal (Ctrl + / or Cmd + / on macOS).
+    pub fn keyboard_combos_ui(&mut self, ctx: &egui::Context) {
+        if !self.keybinds_open {
+            return;
+        }
+        let t = self.theme.clone();
+        let cmd = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        let mut close = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        const W: f32 = 580.0;
+        let left: &[(&str, &[&str])] = &[
+            ("Quick Switcher", &[cmd, "K"]),
+            ("Search in Server / DM", &[cmd, "F"]),
+            ("User Settings", &[cmd, ","]),
+            ("Reload Client", &[cmd, "R"]),
+            ("Keyboard Combos", &[cmd, "/"]),
+            ("Mark Channel Read / Jump Bottom", &["Esc"]),
+        ];
+        let right: &[(&str, &[&str])] = &[
+            ("Toggle Mute", &[cmd, "Shift", "M"]),
+            ("Toggle Deafen", &[cmd, "Shift", "D"]),
+            ("Zoom In", &[cmd, "+"]),
+            ("Zoom Out", &[cmd, "-"]),
+            ("Reset Zoom", &[cmd, "0"]),
+            ("Multi-Select Messages", &[cmd, "Shift"]),
+        ];
+        let paint_row = |ui: &mut Ui, label: &str, keys: &[&str]| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(label).size(13.5).color(t.text_normal));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (idx, k) in keys.iter().rev().enumerate() {
+                        if idx > 0 {
+                            ui.label(RichText::new("+").size(11.5).color(t.text_muted));
+                        }
+                        Frame::none()
+                            .fill(t.bg_tertiary)
+                            .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                            .rounding(4.0)
+                            .inner_margin(Margin::symmetric(6.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.label(bold(*k).size(11.5).color(t.header_primary));
+                            });
+                    }
+                });
+            });
+        };
+        close |= super::guild_pages::modal_frame(ctx, &t, "keyboard_combos", W, |ui| {
+            Frame::none().inner_margin(Margin::same(20.0)).show(ui, |ui| {
+                ui.set_width(W - 40.0);
+                ui.horizontal(|ui| {
+                    ui.label(bold("Keyboard Combos").size(20.0).color(t.header_primary));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let x = ui
+                            .add(Button::new(RichText::new(crate::style::icon::CLOSE).font(icon_font(14.0)).color(t.interactive_normal)).frame(false))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if x.clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("Navigate Ferrite quickly from your keyboard.").size(13.5).color(t.text_muted));
+                ui.add_space(16.0);
+                ui.columns(2, |cols| {
+                    cols[0].spacing_mut().item_spacing.y = 10.0;
+                    cols[1].spacing_mut().item_spacing.y = 10.0;
+                    for (label, keys) in left {
+                        paint_row(&mut cols[0], label, keys);
+                    }
+                    for (label, keys) in right {
+                        paint_row(&mut cols[1], label, keys);
+                    }
+                });
+            });
+        });
+        if close {
+            self.keybinds_open = false;
+        }
+    }
+}
+
+/// What Discord's emoji popout says about a custom emoji, by:
+/// Nitro, joined the server, this server, server is public, animated.
+fn emoji_source_text(nitro: bool, joined: bool, here: bool, public: bool, animated: bool) -> &'static str {
+    match (nitro, joined, here, public, animated) {
+        (true, true, true, _, _) => "This emoji is from this server. You can use it everywhere.",
+        (true, true, false, _, _) => "This emoji is from one of your servers. Type its name in the chat bar to use it.",
+        (true, false, _, true, _) => "Want to use this emoji everywhere? Join the server.",
+        (true, false, _, false, _) => "This emoji is from a server that is either invite-only or unavailable.",
+        (false, true, true, _, true) => "This emoji is from this server. Get Nitro to use animated emojis everywhere.",
+        (false, true, true, _, false) => "This emoji is from this server. Get Nitro to use it everywhere.",
+        (false, true, false, _, _) => "This emoji is from one of your servers. Get Nitro to use it everywhere.",
+        (false, false, _, true, _) => "Want to use this emoji everywhere? Get Nitro and join the server.",
+        (false, false, _, false, _) => "This emoji is from a server that is either invite-only or unavailable.",
+    }
+}
+
+fn emoji_of(v: &serde_json::Value) -> Option<(Id, bool, String)> {
+    let id: Id = serde_json::from_value(v["id"].clone()).ok()?;
+    Some((id, v["animated"].as_bool().unwrap_or(false), v["name"].as_str().unwrap_or("").to_string()))
+}
+
+enum EmojiKind {
+    Loading,
+    Unicode,
+    Application(String),
+    Private,
+    Guild { guild: Id, joined: bool, public: Option<serde_json::Value> },
 }
 
 /// 1024 → "1,024".

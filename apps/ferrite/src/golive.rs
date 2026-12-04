@@ -26,6 +26,8 @@ pub const EXIT_FULLSCREEN: &str = "\u{E73F}";
 pub const LIVE_RED: Color32 = Color32::from_rgb(0xed, 0x42, 0x45);
 /// How long Discord gets to set a stream up.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(25);
+/// Max Go Live streams watched at once (matching Discord's grid cap).
+pub const MAX_WATCHING: usize = 4;
 
 /// Stream generations (events of a stopped stream are ignored).
 fn next_gen() -> u64 {
@@ -248,20 +250,48 @@ impl RustCord {
 
     // ---- watching ---------------------------------------------------------------
 
+    /// The focused stream on the big stage in `channel`, or None in Grid View.
+    pub fn focused_stream(&self, channel: Id) -> Option<&Watching> {
+        let s = self.stage_stream?;
+        self.watching.iter().find(|w| w.channel == channel && w.streamer == s)
+    }
+
     /// Op 20: watch `streamer`'s stream in the call we're in.
+    /// Follows Discord's rule: with fewer than two other streams live it replaces
+    /// what you're watching, otherwise it's added (up to MAX_WATCHING).
     pub fn watch_stream(&mut self, streamer: Id) {
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast("Join the voice channel to watch.", true);
             return;
         };
-        if self.watching.as_ref().is_some_and(|w| w.streamer == streamer) {
+        if self.watching.iter().any(|w| w.streamer == streamer && w.channel == channel) {
+            self.stage_stream = Some(streamer);
             return;
         }
-        self.stop_watching();
+        // drop streams from any other channel if somehow stale
+        let stale: Vec<Id> = self.watching.iter().filter(|w| w.channel != channel).map(|w| w.streamer).collect();
+        for s in stale {
+            self.stop_watching_one(s);
+        }
+        let me = self.store.me_id();
+        let other_live = self.store.voice.get(&channel).map_or(0, |users| {
+            users
+                .iter()
+                .filter(|u| Some(**u) != me && (**u == streamer || self.store.voice_flags.get(u).is_some_and(|f| f.streaming)))
+                .count()
+        });
+        if other_live < 2 {
+            self.stop_watching();
+        } else if self.watching.len() >= MAX_WATCHING {
+            if let Some(oldest) = self.watching.first().map(|w| w.streamer) {
+                self.stop_watching_one(oldest);
+            }
+        }
         let key = stream_key(guild, channel, streamer);
         log::info!("watch: requesting {key}");
         self.backend.send(Command::StreamWatch(key.clone()));
-        self.watching = Some(Watching {
+        let first = self.watching.is_empty();
+        self.watching.push(Watching {
             key,
             streamer,
             channel,
@@ -277,10 +307,13 @@ impl RustCord {
             fullscreen: false,
             viewers: Vec::new(),
         });
+        // First stream opens on stage; adding another switches to Grid View so all play together.
+        self.stage_stream = if first { Some(streamer) } else { None };
     }
 
-    pub fn stop_watching(&mut self) {
-        let Some(w) = self.watching.take() else { return };
+    pub fn stop_watching_one(&mut self, streamer: Id) {
+        let Some(pos) = self.watching.iter().position(|w| w.streamer == streamer) else { return };
+        let w = self.watching.remove(pos);
         log::info!("watch: stopping {}", w.key);
         if let Some(h) = &w.handle {
             h.stop();
@@ -288,7 +321,27 @@ impl RustCord {
         if w.fullscreen {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
+        if self.stage_stream == Some(streamer) {
+            self.stage_stream = None;
+        }
         self.backend.send(Command::StreamDelete(w.key));
+    }
+
+    pub fn stop_watching(&mut self) {
+        let all: Vec<Watching> = self.watching.drain(..).collect();
+        self.stage_stream = None;
+        let mut was_full = false;
+        for w in all {
+            log::info!("watch: stopping {}", w.key);
+            if let Some(h) = &w.handle {
+                h.stop();
+            }
+            was_full |= w.fullscreen;
+            self.backend.send(Command::StreamDelete(w.key));
+        }
+        if was_full {
+            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
     }
 
     /// Leaving or losing the call ends both.
@@ -304,8 +357,8 @@ impl RustCord {
     pub fn stream_dispatch(&mut self, name: &str, d: &Value) {
         let Some(key) = d["stream_key"].as_str() else { return };
         let mine = self.go_live.as_ref().is_some_and(|g| g.key == key);
-        let watched = self.watching.as_ref().is_some_and(|w| w.key == key);
-        if !mine && !watched {
+        let watched_idx = self.watching.iter().position(|w| w.key == key);
+        if !mine && watched_idx.is_none() {
             return;
         }
         match name {
@@ -320,9 +373,9 @@ impl RustCord {
                     }
                     // Unpause it (the official app does this right after creating).
                     self.backend.send(Command::StreamSetPaused { key: key.to_string(), paused: false });
-                } else if let Some(w) = self.watching.as_mut() {
-                    w.setup.rtc = Some(rtc);
-                    w.viewers = ids(&d["viewer_ids"]);
+                } else if let Some(i) = watched_idx {
+                    self.watching[i].setup.rtc = Some(rtc);
+                    self.watching[i].viewers = ids(&d["viewer_ids"]);
                 }
             }
             "STREAM_SERVER_UPDATE" => {
@@ -334,9 +387,9 @@ impl RustCord {
                         g.setup.server = server;
                         g.setup.started = false;
                     }
-                } else if let Some(w) = self.watching.as_mut() {
-                    w.setup.server = server;
-                    w.setup.started = false;
+                } else if let Some(i) = watched_idx {
+                    self.watching[i].setup.server = server;
+                    self.watching[i].setup.started = false;
                 }
             }
             "STREAM_UPDATE" => {
@@ -354,7 +407,8 @@ impl RustCord {
                         note(before, g.viewers.len());
                     }
                 }
-                if let Some(w) = self.watching.as_mut().filter(|_| watched) {
+                if let Some(i) = watched_idx {
+                    let w = &mut self.watching[i];
                     let before = w.viewers.len();
                     w.viewers = ids(&d["viewer_ids"]);
                     if w.connected {
@@ -376,12 +430,16 @@ impl RustCord {
                     if let Some(w) = why {
                         self.toast(format!("Your stream ended: {w}"), true);
                     }
-                } else if let Some(w) = self.watching.take() {
+                } else if let Some(i) = watched_idx {
+                    let w = self.watching.remove(i);
                     if let Some(h) = &w.handle {
                         h.stop();
                     }
                     if w.fullscreen {
                         self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                    }
+                    if self.stage_stream == Some(w.streamer) {
+                        self.stage_stream = None;
                     }
                     self.toast(why.unwrap_or("The stream ended."), false);
                 }
@@ -412,15 +470,17 @@ impl RustCord {
                 self.backend.send(Command::GoLiveConnect { gen: g.gen, cfg: c, source: g.source.clone(), quality: g.quality, audio: g.audio });
             }
         }
-        if let Some(w) = self.watching.as_mut().filter(|w| !w.setup.started) {
-            if let Some(c) = cfg(&w.setup) {
-                w.setup.started = true;
-                w.gen = next_gen();
-                if let Some(h) = w.handle.take() {
-                    h.stop();
+        for w in &mut self.watching {
+            if !w.setup.started {
+                if let Some(c) = cfg(&w.setup) {
+                    w.setup.started = true;
+                    w.gen = next_gen();
+                    if let Some(h) = w.handle.take() {
+                        h.stop();
+                    }
+                    log::info!("watch: connecting (stream {})", w.gen);
+                    self.backend.send(Command::WatchConnect { gen: w.gen, cfg: c });
                 }
-                log::info!("watch: connecting (stream {})", w.gen);
-                self.backend.send(Command::WatchConnect { gen: w.gen, cfg: c });
             }
         }
     }
@@ -432,7 +492,7 @@ impl RustCord {
                 Some(g) => g.handle = Some(h),
                 None => h.stop(),
             },
-            (_, Some(h)) => match self.watching.as_mut().filter(|w| w.gen == gen) {
+            (_, Some(h)) => match self.watching.iter_mut().find(|w| w.gen == gen) {
                 Some(w) => {
                     h.set_volume(w.volume);
                     w.handle = Some(h);
@@ -445,14 +505,14 @@ impl RustCord {
 
     pub fn on_stream_event(&mut self, gen: u64, e: voice::StreamEvent) {
         let mine = self.go_live.as_ref().is_some_and(|g| g.gen == gen);
-        let watched = self.watching.as_ref().is_some_and(|w| w.gen == gen);
+        let watched = self.watching.iter().find(|w| w.gen == gen).map(|w| w.streamer);
         match e {
             voice::StreamEvent::Connected => {
                 if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
                     log::info!("go live: live (stream {gen})");
                     g.connected = true;
                 }
-                if let Some(w) = self.watching.as_mut().filter(|_| watched) {
+                if let Some(w) = self.watching.iter_mut().find(|w| w.gen == gen) {
                     log::info!("watch: connected (stream {gen})");
                     w.connected = true;
                 }
@@ -464,8 +524,8 @@ impl RustCord {
                 if mine {
                     self.stop_go_live();
                     self.toast(format!("Your stream stopped: {r}"), true);
-                } else if watched {
-                    self.stop_watching();
+                } else if let Some(streamer) = watched {
+                    self.stop_watching_one(streamer);
                     self.toast(format!("Stopped watching: {r}"), true);
                 }
             }
@@ -479,12 +539,13 @@ impl RustCord {
             self.stop_go_live();
             self.toast("Discord didn't set up the stream in time. Try again.", true);
         }
-        if self.watching.as_ref().is_some_and(|w| !w.connected && now >= w.requested_at + SETUP_TIMEOUT) {
-            self.stop_watching();
+        let timed_out: Vec<Id> = self.watching.iter().filter(|w| !w.connected && now >= w.requested_at + SETUP_TIMEOUT).map(|w| w.streamer).collect();
+        for s in timed_out {
+            self.stop_watching_one(s);
             self.toast("Couldn't connect to the stream. Try again.", true);
         }
         // The call went away: so do its streams.
-        if self.voice.is_none() && (self.go_live.is_some() || self.watching.is_some()) {
+        if self.voice.is_none() && (self.go_live.is_some() || !self.watching.is_empty()) {
             self.end_streams();
         }
         // "Watch Stream" from the channel list joined the call first: now watch.
@@ -498,7 +559,7 @@ impl RustCord {
                 _ => self.golive_ui.pending_watch = None,
             }
         }
-        if self.go_live.is_some() || self.watching.is_some() {
+        if self.go_live.is_some() || !self.watching.is_empty() {
             self.ctx.request_repaint_after(Duration::from_millis(500));
             // Every 10 s: what's flowing (for diagnosing quality reports).
             static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
@@ -513,8 +574,10 @@ impl RustCord {
                 let fmt = |s: &voice::StreamStats| {
                     format!("{} {}x{} {:.0}fps {}kbps via {} (dropped {}, keyframe requests {})", s.codec, s.width, s.height, s.fps, s.bitrate_kbps, s.engine, s.dropped, s.keyframe_requests)
                 };
-                if let Some(h) = self.watching.as_ref().and_then(|w| w.handle.as_ref()) {
-                    log::info!("watch stats: {}", fmt(&h.stats()));
+                for w in &self.watching {
+                    if let Some(h) = &w.handle {
+                        log::info!("watch stats ({}): {}", w.streamer, fmt(&h.stats()));
+                    }
                 }
                 if let Some(h) = self.go_live.as_ref().and_then(|g| g.handle.as_ref()) {
                     log::info!("go live stats: {}", fmt(&h.stats()));
@@ -524,12 +587,12 @@ impl RustCord {
     }
 
     /// Fresh pixels for the textures that are on screen.
-    fn refresh_frames(&mut self, ctx: &egui::Context) {
-        if let Some(w) = self.watching.as_mut() {
+    pub(crate) fn refresh_frames(&mut self, ctx: &egui::Context) {
+        for w in &mut self.watching {
             if let Some(f) = w.handle.as_ref().and_then(|h| h.latest_frame()).filter(|f| f.seq != w.seq) {
                 w.seq = f.seq;
                 w.size = (f.width, f.height);
-                upload(ctx, &mut w.frame, "go-live-watch", &f);
+                upload(ctx, &mut w.frame, &format!("go-live-watch-{}", w.streamer.0), &f);
             }
         }
         if let Some(g) = self.go_live.as_mut() {
@@ -558,19 +621,20 @@ impl RustCord {
         Some(if fps > 0 { format!("{p}p {fps}FPS") } else { format!("{p}p") })
     }
 
-    /// The watched stream's stats (zeros until it's up).
-    pub fn watching_stats(&self) -> voice::StreamStats {
-        self.watching.as_ref().and_then(|w| w.handle.as_ref()).map(|h| h.stats()).unwrap_or_default()
+    /// A watched stream's stats (zeros until it's up).
+    pub fn watching_stats(&self, streamer: Id) -> voice::StreamStats {
+        self.watching.iter().find(|w| w.streamer == streamer).and_then(|w| w.handle.as_ref()).map(|h| h.stats()).unwrap_or_default()
     }
 
-    /// The stream you're watching, big, above a strip of the call's tiles.
+    /// The focused stream on the stage, above a strip of the call's tiles.
     /// Hovering it shows Discord's "Stream Info" (codec, resolution, FPS);
-    /// double-click for full screen. Returns the rect left for the tiles.
-    pub fn watching_stage(&mut self, ui: &mut Ui, t: &Theme, area: Rect) -> Rect {
+    /// double-click for full screen; "Grid View" returns to the multi-tile grid.
+    /// Returns the rect left for the tiles.
+    pub fn watching_stage(&mut self, ui: &mut Ui, t: &Theme, area: Rect, streamer: Id) -> Rect {
         let ctx = ui.ctx().clone();
         self.refresh_frames(&ctx);
-        let stats = self.watching_stats();
-        let Some(w) = self.watching.as_ref() else { return area };
+        let stats = self.watching_stats(streamer);
+        let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return area };
         let strip = 118.0_f32.min(area.height() * 0.24);
         let stage = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - strip - 12.0));
         let (connected, size, tex) = (w.connected, w.size, w.frame.clone());
@@ -589,8 +653,9 @@ impl RustCord {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
+        let stage_hovered = ui.rect_contains_pointer(stage);
         // Stream Info, top-left, while the pointer is on it.
-        if ui.rect_contains_pointer(stage) && tex.is_some() {
+        if stage_hovered && tex.is_some() {
             let bold = FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into()));
             let rows = [
                 ("Video Codec:", if stats.codec.is_empty() { "H264".to_string() } else { stats.codec.to_string() }),
@@ -616,11 +681,25 @@ impl RustCord {
             // Keep the numbers fresh while it's shown.
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+        // "Grid View" pill, top-right, goes back from the stage to the call grid.
+        let gv_rect = Rect::from_min_size(pos2(stage.right() - 108.0, stage.top() + 12.0), vec2(96.0, 30.0));
+        let gv_resp = ui.interact(gv_rect, egui::Id::new("stage_grid_view"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let gv_alpha = if gv_resp.hovered() { 215 } else if stage_hovered { 175 } else { 115 };
+        p.rect_filled(gv_rect, 8.0, Color32::from_black_alpha(gv_alpha));
+        // Tiny 2x2 grid icon (works on every OS without font dependencies).
+        let gx = gv_rect.left() + 11.0;
+        let gy = gv_rect.center().y - 5.5;
+        for (dx, dy) in [(0.0, 0.0), (6.0, 0.0), (0.0, 6.0), (6.0, 6.0)] {
+            p.rect_filled(Rect::from_min_size(pos2(gx + dx, gy + dy), vec2(4.5, 4.5)), 1.0, Color32::WHITE);
+        }
+        p.text(pos2(gx + 16.0, gv_rect.center().y), Align2::LEFT_CENTER, "Grid View", FontId::new(12.5, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+        if gv_resp.clicked() {
+            self.stage_stream = None;
+        }
         // Double-click the picture: full screen, like Discord. Right-click: the stream's menu.
-        let streamer = w.streamer;
         let resp = ui.interact(stage, egui::Id::new("watch_video"), Sense::click());
-        if resp.double_clicked() {
-            self.toggle_watch_fullscreen();
+        if resp.double_clicked() && !gv_resp.hovered() {
+            self.toggle_watch_fullscreen(streamer);
         }
         if resp.secondary_clicked() {
             let at = resp.interact_pointer_pos().unwrap_or(stage.center());
@@ -629,27 +708,33 @@ impl RustCord {
         Rect::from_min_max(pos2(area.left(), area.bottom() - strip), area.max)
     }
 
-    pub fn toggle_watch_fullscreen(&mut self) {
-        if let Some(w) = self.watching.as_mut() {
-            w.fullscreen = !w.fullscreen;
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(w.fullscreen));
+    pub fn toggle_watch_fullscreen(&mut self, streamer: Id) {
+        let mut now_full = false;
+        for w in &mut self.watching {
+            if w.streamer == streamer {
+                w.fullscreen = !w.fullscreen;
+                now_full = w.fullscreen;
+            } else {
+                w.fullscreen = false;
+            }
         }
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(now_full));
     }
 
-    /// The watched stream's volume (0–2), applied at once; remembered for that streamer
+    /// A watched stream's volume (0–2), applied at once; remembered for that streamer
     /// and saved when `save` (the slider let go).
-    pub fn set_watch_volume(&mut self, v: f32, save: bool) {
-        let Some(w) = self.watching.as_mut() else { return };
+    pub fn set_watch_volume(&mut self, streamer: Id, v: f32, save: bool) {
+        let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
         w.volume = v.clamp(0.0, 2.0);
         if let Some(h) = &w.handle {
             h.set_volume(w.volume);
         }
-        let (streamer, percent) = (w.streamer.0, w.volume * 100.0);
+        let percent = w.volume * 100.0;
         let volumes = &mut self.voice_ui.prefs.stream_volumes;
         if (percent - 100.0).abs() < 0.5 {
-            volumes.remove(&streamer);
+            volumes.remove(&streamer.0);
         } else {
-            volumes.insert(streamer, percent);
+            volumes.insert(streamer.0, percent);
         }
         if save {
             self.voice_ui.changed();
@@ -658,13 +743,12 @@ impl RustCord {
 
     /// The volume of `streamer`'s stream in percent, while you watch it.
     pub fn watched_stream_volume(&self, streamer: Id) -> Option<f32> {
-        self.watching.as_ref().filter(|w| w.streamer == streamer).map(|w| w.volume * 100.0)
+        self.watching.iter().find(|w| w.streamer == streamer).map(|w| w.volume * 100.0)
     }
 
     /// Full screen: the picture over everything, Esc (or double-click) to leave.
     pub fn watching_fullscreen_ui(&mut self, ctx: &egui::Context) {
-        let Some(w) = self.watching.as_ref().filter(|w| w.fullscreen) else { return };
-        let (tex, size, streamer) = (w.frame.clone(), w.size, w.streamer);
+        let Some((tex, size, streamer)) = self.watching.iter().find(|w| w.fullscreen).map(|w| (w.frame.clone(), w.size, w.streamer)) else { return };
         self.refresh_frames(ctx);
         let screen = ctx.screen_rect();
         // Esc closes an open menu first.
@@ -690,7 +774,7 @@ impl RustCord {
             self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::Stream(streamer), Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
         if leave {
-            if let Some(w) = self.watching.as_mut() {
+            for w in &mut self.watching {
                 w.fullscreen = false;
             }
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -772,7 +856,7 @@ impl RustCord {
         let key = stream_key(guild, channel, streamer);
         let preview = self.stream_preview(&key);
         let activity = self.stream_activity(streamer);
-        let watching = self.watching.as_ref().is_some_and(|w| w.streamer == streamer);
+        let watching = self.watching.iter().any(|w| w.streamer == streamer);
         let mut watch = false;
         let area = egui::Area::new(egui::Id::new("stream_card")).order(Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
             Frame::none()

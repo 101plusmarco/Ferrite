@@ -247,6 +247,9 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
 /// icon.
 fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 48.0), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
     let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
     let fill = if resp.hovered() { Color32::from_rgb(0x58, 0x65, 0xf2) } else { crate::style::rgba(151, 151, 159, 31) };
     super::fill_squircle(ui.painter(), tile, fill);
@@ -571,6 +574,15 @@ impl RustCord {
                     let is_folder = folder_id.is_some();
                     if !is_folder {
                         for g in ids {
+                            let slot = Rect::from_min_size(ui.cursor().min, vec2(72.0, 48.0));
+                            let mentions = self.store.guild_mentions(*g);
+                            if mentions > 0 {
+                                mention_rects.push(slot);
+                            }
+                            if !ui.is_rect_visible(slot) && !dragging {
+                                ui.allocate_exact_size(vec2(72.0, 48.0), Sense::hover());
+                                continue;
+                            }
                             let (url, gname) = icon_for(&self.store, *g);
                             let r = server_icon(
                                 ui,
@@ -578,15 +590,12 @@ impl RustCord {
                                 IconArgs {
                                     selected: self.current_guild == Some(*g),
                                     unread: self.store.guild_unread(*g),
-                                    mentions: self.store.guild_mentions(*g),
+                                    mentions,
                                     url,
                                     label: &acronym(&gname),
                                     voice: self.store.guild_has_voice(*g),
                                 },
                             );
-                            if self.store.guild_mentions(*g) > 0 {
-                                mention_rects.push(r.rect);
-                            }
                             let r = r.interact(Sense::drag());
                             drops.push((r.rect, RailDrop::Server(*g)));
                             if drag_began(ui, &r) {
@@ -631,6 +640,15 @@ impl RustCord {
                             folder_menu_at = Some((fid, r.interact_pointer_pos().unwrap_or(r.rect.right_top())));
                         }
                         for g in ids {
+                            let slot = Rect::from_min_size(ui.cursor().min, vec2(72.0, 48.0));
+                            let mentions = self.store.guild_mentions(*g);
+                            if mentions > 0 {
+                                mention_rects.push(slot);
+                            }
+                            if !ui.is_rect_visible(slot) && !dragging {
+                                ui.allocate_exact_size(vec2(72.0, 48.0), Sense::hover());
+                                continue;
+                            }
                             let (url, gname) = icon_for(&self.store, *g);
                             let r = server_icon(
                                 ui,
@@ -638,15 +656,12 @@ impl RustCord {
                                 IconArgs {
                                     selected: self.current_guild == Some(*g),
                                     unread: self.store.guild_unread(*g),
-                                    mentions: self.store.guild_mentions(*g),
+                                    mentions,
                                     url,
                                     label: &acronym(&gname),
                                     voice: self.store.guild_has_voice(*g),
                                 },
                             );
-                            if self.store.guild_mentions(*g) > 0 {
-                                mention_rects.push(r.rect);
-                            }
                             let r = r.interact(Sense::drag());
                             drops.push((r.rect, RailDrop::Server(*g)));
                             if drag_began(ui, &r) {
@@ -667,11 +682,16 @@ impl RustCord {
                         ui.painter().set(bg_idx, egui::Shape::rect_filled(bg, 16.0, fcolor.gamma_multiply(0.18)));
                         spans.push((Rect::from_x_y_ranges(rect.x_range(), top..=bottom), bg, fid));
                     } else {
-                        let icons: Vec<_> = ids.iter().map(|g| icon_for(&self.store, *g)).collect();
-                        let r = folder_tile(ui, &t, fcolor, &icons, unread, mentions);
+                        let slot = Rect::from_min_size(ui.cursor().min, vec2(72.0, 48.0));
                         if mentions > 0 {
-                            mention_rects.push(r.rect);
+                            mention_rects.push(slot);
                         }
+                        if !ui.is_rect_visible(slot) && !dragging {
+                            ui.allocate_exact_size(vec2(72.0, 48.0), Sense::hover());
+                            continue;
+                        }
+                        let icons: Vec<_> = ids.iter().take(4).map(|g| icon_for(&self.store, *g)).collect();
+                        let r = folder_tile(ui, &t, fcolor, &icons, unread, mentions);
                         drops.push((r.rect, RailDrop::Folder(fid)));
                         spans.push((r.rect, Rect::from_min_size(pos2(r.rect.center().x - 20.0, r.rect.top()), vec2(40.0, 40.0)), fid));
                         if drag_began(ui, &r) {
@@ -1730,7 +1750,7 @@ impl RustCord {
             let name_y = if sub.is_some() { inner.center().y - 7.0 } else { inner.center().y };
             let name_pos = pos2(inner.left() + 52.0, name_y);
             let name_rect = match recipient {
-                Some(u) => super::paint_styled_name(&painter, name_pos, Align2::LEFT_CENTER, &name, name_font, u, fg),
+                Some(u) => super::paint_styled_name_if(&painter, name_pos, Align2::LEFT_CENTER, &name, name_font, u, fg, hovered || selected),
                 None => painter.text(name_pos, Align2::LEFT_CENTER, &name, name_font, fg),
             };
             if let Some(u) = recipient {
@@ -1750,11 +1770,17 @@ impl RustCord {
                     wave_dm = Some(id);
                 }
             } else if closable {
+                let is_group = c.kind == channel_kind::GROUP_DM;
                 let x = ui.interact(close_slot, egui::Id::new(("dm_close", id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let c = if x.hovered() { t.header_primary } else { t.interactive_normal };
                 ui.painter().text(close_slot.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), c);
+                let x = if is_group { x.on_hover_text("Leave Group") } else { x };
                 if x.clicked() {
-                    close_dm = Some((id, selected));
+                    if is_group {
+                        self.leave_group = Some(id);
+                    } else {
+                        close_dm = Some((id, selected));
+                    }
                 }
             } else if is_pinned && mentions == 0 {
                 let c = if hovered { t.header_primary } else { t.interactive_normal };
@@ -1800,33 +1826,38 @@ impl RustCord {
                 super::ctx_menu_frame(t).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.set_width(180.0);
-                    let mut row = |ui: &mut Ui, glyph: Option<&str>, label: &str, enabled: bool, n: u8| {
-                        if super::ctx_row(ui, t, glyph, label, None, false, enabled).clicked() {
+                    let mut row = |ui: &mut Ui, glyph: Option<&str>, label: &str, danger: bool, enabled: bool, n: u8| {
+                        if super::ctx_row(ui, t, glyph, label, None, danger, enabled).clicked() {
                             pick = Some(n);
                         }
                     };
                     // Discord: "Mark As Read" while unread, else "Mark Unread" (its
                     // newest message becomes the first unread one).
                     if unread {
-                        row(ui, None, "Mark As Read", true, 0);
+                        row(ui, None, "Mark As Read", false, true, 0);
                     } else {
-                        row(ui, None, "Mark Unread", last_msg.is_some(), 6);
+                        row(ui, None, "Mark Unread", false, last_msg.is_some(), 6);
                     }
                     super::ctx_separator(ui, t);
                     let is_fav = self.store.is_favorite(id);
-                    row(ui, Some(icon::PIN), if is_pinned { "Unpin" } else { "Pin" }, true, 1);
-                    row(ui, Some(icon::STAR), if is_fav { "Remove from Favourites" } else { "Add to Favourites" }, true, 8);
+                    row(ui, Some(icon::PIN), if is_pinned { "Unpin" } else { "Pin" }, false, true, 1);
+                    row(ui, Some(icon::STAR), if is_fav { "Remove from Favourites" } else { "Add to Favourites" }, false, true, 8);
                     super::ctx_separator(ui, t);
                     if person.is_some() {
-                        row(ui, None, "Profile", true, 2);
+                        row(ui, None, "Profile", false, true, 2);
                     }
-                    row(ui, None, "Call", true, 3);
+                    row(ui, None, "Call", false, true, 3);
                     if let Some(label) = nickname_row {
-                        row(ui, None, label, true, 7);
+                        row(ui, None, label, false, true, 7);
                     }
-                    row(ui, None, "Close DM", true, 4);
+                    let is_group = self.store.channels.get(&id).is_some_and(|c| c.kind == channel_kind::GROUP_DM);
+                    if is_group {
+                        row(ui, None, "Leave Group", true, true, 9);
+                    } else {
+                        row(ui, None, "Close DM", false, true, 4);
+                    }
                     super::ctx_separator(ui, t);
-                    row(ui, Some(icon::ID), "Copy Channel ID", true, 5);
+                    row(ui, Some(icon::ID), "Copy Channel ID", false, true, 5);
                 });
             });
             let now = ui.ctx().cumulative_pass_nr();
@@ -1867,6 +1898,7 @@ impl RustCord {
                 Some(4) => close_dm = Some((id, self.current_channel == Some(id) && !self.friends_open)),
                 Some(5) => ui.ctx().copy_text(id.to_string()),
                 Some(8) => self.toggle_favorite_channel(id),
+                Some(9) => self.leave_group = Some(id),
                 _ => {}
             }
         }

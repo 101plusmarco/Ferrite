@@ -57,6 +57,7 @@ impl RustCord {
         let me = self.store.me_id();
         let mut open: Option<(User, egui::Pos2)> = None;
         let mut invite = false;
+        let mut leave = false;
         ScrollArea::vertical().id_salt(("group_members", ch.0)).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(20.0);
@@ -141,6 +142,15 @@ impl RustCord {
                 ui.painter().galley(pos2(left + 28.0, r.center().y - label.size().y / 2.0), label, t.text_normal);
                 invite = resp.clicked();
             }
+            ui.add_space(8.0);
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+            let r = Rect::from_min_max(pos2(row.left() + 16.0, row.top()), pos2(row.right() - 8.0, row.bottom()));
+            let resp = ui.interact(r, egui::Id::new(("group_leave_button", ch.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 8.0, t.danger.gamma_multiply(0.14));
+            }
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "Leave Group", medium(14.0), t.danger);
+            leave = resp.clicked();
             ui.add_space(super::USER_PANEL_SPACE / 2.0);
         });
         if let Some((user, at)) = open {
@@ -148,6 +158,9 @@ impl RustCord {
         }
         if invite {
             self.open_group_invite(ch);
+        }
+        if leave {
+            self.leave_group = Some(ch);
         }
     }
 
@@ -366,6 +379,72 @@ impl RustCord {
             }
             Some(Err(e)) => self.toast(format!("Couldn't create the group: {e}"), true),
             None => {}
+        }
+    }
+
+    /// Discord's "Leave Group" confirmation modal.
+    pub fn leave_group_ui(&mut self, ctx: &egui::Context) {
+        let Some(ch) = self.leave_group else { return };
+        let Some(channel) = self.store.channels.get(&ch).cloned() else {
+            self.leave_group = None;
+            return;
+        };
+        let t = self.theme.clone();
+        let name = self.store.label(&channel);
+        let mut cancel = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        let mut confirm = false;
+        const W: f32 = 440.0;
+        cancel |= super::guild_pages::modal_frame(ctx, &t, "leave_group", W, |ui| {
+            egui::Frame::none().inner_margin(egui::Margin::same(20.0)).show(ui, |ui| {
+                ui.set_width(W - 40.0);
+                ui.label(egui::RichText::new(format!("Leave '{name}'")).font(super::guild_pages::strong(20.0)).color(t.header_primary));
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Are you sure you want to leave {name}? You won't be able to rejoin this group unless you are re-invited."
+                    ))
+                    .size(14.5)
+                    .color(t.text_normal),
+                );
+                ui.add_space(20.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let leave_btn = ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Leave Group").font(medium(14.0)).color(Color32::WHITE))
+                                .fill(t.danger)
+                                .rounding(8.0)
+                                .min_size(vec2(110.0, 38.0)),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    if leave_btn.clicked() {
+                        confirm = true;
+                    }
+                    let cancel_btn = ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Cancel").font(medium(14.0)).color(t.header_primary))
+                                .fill(crate::style::overlay(0.12))
+                                .rounding(8.0)
+                                .min_size(vec2(84.0, 38.0)),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    if cancel_btn.clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        });
+        if confirm {
+            self.leave_group = None;
+            self.api("dm:close", reqwest::Method::DELETE, format!("/channels/{ch}?silent=false"), None);
+            if self.current_channel == Some(ch) && !self.friends_open {
+                self.friends_open = true;
+                self.requests_open = false;
+                self.store_page = None;
+                self.current_channel = None;
+            }
+        } else if cancel {
+            self.leave_group = None;
         }
     }
 }

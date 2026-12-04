@@ -51,6 +51,23 @@ fn opt(v: &Value, k: &str) -> Option<String> {
     v[k].as_str().filter(|x| !x.is_empty()).map(String::from)
 }
 
+/// Only accept HTTPS URLs on Discord's own hosts for badge artwork.
+fn opt_badge_url(v: &Value, k: &str) -> Option<String> {
+    let raw = v[k].as_str()?;
+    let url = reqwest::Url::parse(raw).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    let ok = host == "cdn.discordapp.com"
+        || host == "media.discordapp.net"
+        || host == "discord.com"
+        || host.ends_with(".discord.com")
+        || host.ends_with(".discordapp.com")
+        || host.ends_with(".discordapp.net");
+    ok.then(|| raw.to_string())
+}
+
 impl BadgeInfo {
     pub fn parse(v: &Value) -> Option<BadgeInfo> {
         let id = v["badge_id"].as_u64()? as u32;
@@ -62,7 +79,7 @@ impl BadgeInfo {
                 key: s(t, "key"),
                 name: s(t, "name"),
                 rarity: t["rarity"].as_u64().unwrap_or(0) as u8,
-                icon: opt(t, "simple_icon_raster_url").or_else(|| opt(t, "simple_icon_url")),
+                icon: opt_badge_url(t, "simple_icon_raster_url").or_else(|| opt_badge_url(t, "simple_icon_url")),
                 owned: t["owned"].as_bool().unwrap_or(false),
                 milestone: s(t, "milestone_text"),
             })
@@ -76,9 +93,9 @@ impl BadgeInfo {
             description: s(v, "description"),
             info_label: s(v, "info_label"),
             rarity: v["rarity"].as_u64().unwrap_or(0) as u8,
-            icon: opt(v, "simple_icon_raster_url").or_else(|| opt(v, "simple_icon_url")),
-            big_icon: opt(v, "complex_icon_static_url").or_else(|| opt(v, "simple_icon_url")),
-            big_icon_animated: opt(v, "complex_icon_animated_url"),
+            icon: opt_badge_url(v, "simple_icon_raster_url").or_else(|| opt_badge_url(v, "simple_icon_url")),
+            big_icon: opt_badge_url(v, "complex_icon_static_url").or_else(|| opt_badge_url(v, "simple_icon_url")),
+            big_icon_animated: opt_badge_url(v, "complex_icon_animated_url"),
             earnable: v["is_earnable"].as_bool().unwrap_or(false),
             owned: v["owned"].as_bool().unwrap_or(false),
             hidden: v["hidden"].as_bool().unwrap_or(false),

@@ -817,8 +817,12 @@ pub fn install_fonts(ctx: &egui::Context) {
             ("ebrima", "C:\\Windows\\Fonts\\ebrima.ttf", false),
             // Historic scripts (𓍯 𐭩), the Bamum supplement (𖦹), Syriac marks.
             ("segoe-ui-historic", "C:\\Windows\\Fonts\\seguihis.ttf", false),
-            // Indian scripts beyond the digits Segoe UI has (ৎ ൃ).
+            // Indian scripts beyond the digits Segoe UI has (ৎ ൃ) and Bengali on Windows 10.
             ("nirmala", "C:\\Windows\\Fonts\\Nirmala.ttc", false),
+            ("vrinda", "C:\\Windows\\Fonts\\vrinda.ttf", false),
+            // Thai on Windows (Leelawadee UI on Win 10/11, Tahoma fallback).
+            ("leelawadee-ui", "C:\\Windows\\Fonts\\LeelawUI.ttf", false),
+            ("tahoma", "C:\\Windows\\Fonts\\tahoma.ttf", false),
             // Tibetan (༄ ༺ ༻), Tai Le (ᥴ), Mongolian (ᡣ).
             ("himalaya", "C:\\Windows\\Fonts\\himalaya.ttf", false),
             ("tai-le", "C:\\Windows\\Fonts\\taile.ttf", false),
@@ -836,14 +840,28 @@ pub fn install_fonts(ctx: &egui::Context) {
             ("noto-cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false),
             ("noto-cjk-arch", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", false),
             ("noto-cjk-fedora", "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", false),
+            // Thai, Bengali, Devanagari, Tamil on Debian/Ubuntu, Arch, Fedora.
+            ("noto-thai", "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf", false),
+            ("noto-thai-arch", "/usr/share/fonts/noto/NotoSansThai-Regular.ttf", false),
+            ("noto-thai-fedora", "/usr/share/fonts/google-noto/NotoSansThai-Regular.ttf", false),
+            ("noto-bengali", "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf", false),
+            ("noto-bengali-arch", "/usr/share/fonts/noto/NotoSansBengali-Regular.ttf", false),
+            ("noto-bengali-fedora", "/usr/share/fonts/google-noto/NotoSansBengali-Regular.ttf", false),
+            ("noto-devanagari", "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf", false),
+            ("noto-devanagari-arch", "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf", false),
+            ("noto-tamil", "/usr/share/fonts/truetype/noto/NotoSansTamil-Regular.ttf", false),
+            ("noto-tamil-arch", "/usr/share/fonts/noto/NotoSansTamil-Regular.ttf", false),
         ]
     } else if cfg!(target_os = "macos") {
-        // Symbols, Chinese and Japanese (Hiragino Sans GB has kana too) and
-        // Korean, from the fonts every Mac has.
+        // Symbols, Chinese and Japanese (Hiragino Sans GB has kana too), Korean, Thai, Bengali.
         &[
             ("apple-symbols", "/System/Library/Fonts/Apple Symbols.ttf", false),
             ("hiragino-sans-gb", "/System/Library/Fonts/Hiragino Sans GB.ttc", false),
             ("apple-sd-gothic-neo", "/System/Library/Fonts/AppleSDGothicNeo.ttc", false),
+            ("thonburi", "/System/Library/Fonts/Thonburi.ttc", false),
+            ("thonburi-supp", "/System/Library/Fonts/Supplemental/Thonburi.ttc", false),
+            ("kohinoor-bangla", "/System/Library/Fonts/KohinoorBangla.ttc", false),
+            ("kohinoor-devanagari", "/System/Library/Fonts/Kohinoor.ttc", false),
         ]
     } else {
         &[]

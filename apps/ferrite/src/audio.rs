@@ -409,7 +409,7 @@ impl AudioPlayer {
         }
         if let Some(path) = cue.file() {
             if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
+                let _ = crate::cache::ensure_private_dir(dir);
             }
             let _ = std::fs::write(path, &bytes[..]);
         }

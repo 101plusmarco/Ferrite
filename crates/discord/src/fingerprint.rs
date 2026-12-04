@@ -192,6 +192,7 @@ pub fn websocket_headers() -> [(&'static str, String); 5] {
 pub async fn fetch_client_build_number() -> anyhow::Result<u64> {
     let client = reqwest::Client::builder()
         .user_agent(user_agent())
+        .redirect(crate::http::https_only_redirects())
         .timeout(std::time::Duration::from_secs(20))
         .build()?;
     let get = |url: String| {

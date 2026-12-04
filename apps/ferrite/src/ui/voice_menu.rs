@@ -83,9 +83,9 @@ enum Act {
     Invite,
     ShowNonVideo,
     UserVolume(Id, f32, bool),
-    StreamVolume(f32, bool),
-    StreamFullscreen,
-    StopWatching,
+    StreamVolume(Id, f32, bool),
+    StreamFullscreen(Id),
+    StopWatching(Id),
     LocalMute(Id),
     Profile(Id),
     Mention(Id),
@@ -386,7 +386,10 @@ impl RustCord {
             VoiceMenuKind::User(uid) | VoiceMenuKind::Stream(uid) => self.watched_stream_volume(uid),
             _ => None,
         };
-        let fullscreen = self.watching.as_ref().is_some_and(|w| w.fullscreen);
+        let fullscreen = match kind {
+            VoiceMenuKind::Stream(uid) => self.watching.iter().any(|w| w.streamer == uid && w.fullscreen),
+            _ => false,
+        };
 
         let (pivot, pos) = match kind {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
@@ -403,13 +406,19 @@ impl RustCord {
         let mut new_sub: Option<(Sub, f32)> = None;
         let mut clear_sub = false;
         let open_sub = menu.sub.map(|(s, _)| s);
-        let area = egui::Area::new(egui::Id::new("voice_menu"))
+        let area_id = egui::Id::new("voice_menu");
+        let first_pass = ctx.memory(|m| m.area_rect(area_id).is_none());
+        let settled = frame > menu.opened + 1;
+        let area = egui::Area::new(area_id)
             // Above the full-screen stream too.
             .order(if matches!(kind, VoiceMenuKind::Stream(_)) { Order::Tooltip } else { Order::Foreground })
             .pivot(pivot)
             .fixed_pos(pos)
             .constrain(true)
             .show(ctx, |ui| {
+                if first_pass {
+                    ctx.request_discard("voice menu placement");
+                }
                 menu_frame(&t).show(ui, |ui| {
                     // Discord's "More Options" is a little wider (its labels are long).
                     let width = if kind == VoiceMenuKind::CallMore { 256.0 } else { MENU_W };
@@ -417,7 +426,7 @@ impl RustCord {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     let mut sub = |ui: &mut Ui, which: Sub, label: &str, subtitle: &str| {
                         let r = sub_row(ui, &t, label, subtitle, open_sub == Some(which));
-                        if r.hovered() || r.clicked() {
+                        if (settled && r.hovered()) || r.clicked() {
                             new_sub = Some((which, r.rect.top()));
                         }
                     };
@@ -525,14 +534,14 @@ impl RustCord {
                             let mut v = stream_volume.unwrap_or(100.0);
                             let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", streamer.0)), "Stream Volume", &mut v, 200.0);
                             if changed || done {
-                                acts.push(Act::StreamVolume(v, done));
+                                acts.push(Act::StreamVolume(streamer, v, done));
                             }
                             separator(ui, &t);
                             if item_row(ui, &t, None, if fullscreen { "Exit Full Screen" } else { "Full Screen" }, false).clicked() {
-                                acts.push(Act::StreamFullscreen);
+                                acts.push(Act::StreamFullscreen(streamer));
                             }
                             if item_row(ui, &t, None, "Stop Watching", true).clicked() {
-                                acts.push(Act::StopWatching);
+                                acts.push(Act::StopWatching(streamer));
                             }
                         }
                         VoiceMenuKind::Notify(_) => {
@@ -569,7 +578,7 @@ impl RustCord {
                                 if let Some(mut v) = stream_volume {
                                     let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", uid.0)), "Stream Volume", &mut v, 200.0);
                                     if changed || done {
-                                        acts.push(Act::StreamVolume(v, done));
+                                        acts.push(Act::StreamVolume(uid, v, done));
                                     }
                                 }
                                 if check_row(ui, &t, "Mute", local_mute).clicked() {
@@ -729,13 +738,13 @@ impl RustCord {
                     self.voice_ui.changed();
                 }
                 Act::UserVolume(uid, v, done) => self.set_user_volume(uid, v, done),
-                Act::StreamVolume(v, done) => self.set_watch_volume(v / 100.0, done),
-                Act::StreamFullscreen => {
-                    self.toggle_watch_fullscreen();
+                Act::StreamVolume(uid, v, done) => self.set_watch_volume(uid, v / 100.0, done),
+                Act::StreamFullscreen(uid) => {
+                    self.toggle_watch_fullscreen(uid);
                     close = true;
                 }
-                Act::StopWatching => {
-                    self.stop_watching();
+                Act::StopWatching(uid) => {
+                    self.stop_watching_one(uid);
                     close = true;
                 }
                 Act::LocalMute(uid) => self.toggle_local_mute(uid),
