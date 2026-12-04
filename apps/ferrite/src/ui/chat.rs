@@ -575,14 +575,27 @@ fn mention_chip_with(ui: &mut Ui, t: &crate::style::Theme, glyph: Option<&str>, 
 /// line without making it taller, so the widget is only as tall as the text
 /// and the picture overhangs it; jumbo emoji (emoji-only messages) take
 /// their full size.
+#[derive(Clone)]
+struct EmojiInfoPopout {
+    at: egui::Pos2,
+    opened_frame: u64,
+    label: String,
+    url: String,
+    subtitle: String,
+    copy_text: String,
+    open_url: Option<String>,
+}
+
 fn inline_emoji(ui: &mut Ui, url: String, text_size: f32, emoji_size: f32) -> Response {
     if emoji_size > text_size * 1.5 {
-        return ui.add(egui::Image::new(url).fit_to_exact_size(vec2(emoji_size, emoji_size)));
+        return ui
+            .add(egui::Image::new(url).fit_to_exact_size(vec2(emoji_size, emoji_size)).sense(Sense::click()))
+            .on_hover_cursor(CursorIcon::PointingHand);
     }
     let row_h = ui.fonts(|f| f.row_height(&FontId::proportional(text_size)));
-    let (rect, resp) = ui.allocate_exact_size(vec2(emoji_size, row_h.min(emoji_size)), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(vec2(emoji_size, row_h.min(emoji_size)), Sense::click());
     egui::Image::new(url).paint_at(ui, Rect::from_center_size(rect.center(), vec2(emoji_size, emoji_size)));
-    resp
+    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// Discord's spoiler colours: (hidden, hidden + hovered, revealed).
@@ -3983,7 +3996,33 @@ impl RustCord {
                     }
                     Inline::Emoji { name, id, animated } => {
                         let url = super::emoji_img(*id, *animated, 96);
-                        inline_emoji(ui, url, size, emoji_size).on_hover_text(format!(":{name}:"));
+                        let resp = inline_emoji(ui, url.clone(), size, emoji_size).on_hover_text(format!(":{name}:"));
+                        if resp.clicked() {
+                            let server = self.store.guilds.values().find_map(|g| {
+                                g.guild.emojis.iter().any(|e| e.id == Some(*id)).then(|| g.guild.name.clone())
+                            });
+                            let subtitle = match server {
+                                Some(s) => format!("Custom emoji from {s}"),
+                                None => "Custom server emoji".into(),
+                            };
+                            let full = super::emoji_img(*id, *animated, 128);
+                            let at = resp.rect.right_top() + vec2(8.0, 0.0);
+                            let frame = ui.ctx().cumulative_pass_nr();
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(
+                                    egui::Id::new("emoji_info_popout"),
+                                    EmojiInfoPopout {
+                                        at,
+                                        opened_frame: frame,
+                                        label: format!(":{name}:"),
+                                        url: full.clone(),
+                                        subtitle,
+                                        copy_text: format!(":{name}:"),
+                                        open_url: Some(full),
+                                    },
+                                );
+                            });
+                        }
                     }
                     Inline::Unicode { seq, style } => {
                         let hidden = style.spoiler.is_some_and(|k| !self.spoiler_shown((m.id, k)));
@@ -3994,7 +4033,26 @@ impl RustCord {
                                 actions.push(UiAction::Reveal(m.id, k));
                             }
                         } else {
-                            inline_emoji(ui, twemoji_url(seq), size, emoji_size);
+                            let url = twemoji_url(seq);
+                            let resp = inline_emoji(ui, url.clone(), size, emoji_size);
+                            if resp.clicked() {
+                                let at = resp.rect.right_top() + vec2(8.0, 0.0);
+                                let frame = ui.ctx().cumulative_pass_nr();
+                                ui.ctx().data_mut(|d| {
+                                    d.insert_temp(
+                                        egui::Id::new("emoji_info_popout"),
+                                        EmojiInfoPopout {
+                                            at,
+                                            opened_frame: frame,
+                                            label: seq.clone(),
+                                            url,
+                                            subtitle: "Standard Discord emoji".into(),
+                                            copy_text: seq.clone(),
+                                            open_url: None,
+                                        },
+                                    );
+                                });
+                            }
                         }
                     }
                     Inline::Timestamp { unix, style } => {
@@ -4078,6 +4136,20 @@ impl RustCord {
         let id = egui::Id::new(("composer", ch.0));
         if std::mem::take(&mut self.compose.focus_composer) {
             ui.memory_mut(|m| m.request_focus(id));
+        }
+        // Type anywhere in a channel to start typing in the message bar immediately.
+        if !ui.memory(|m| m.focused().is_some()) && self.no_chat_overlay() {
+            let typed = ui.input(|i| {
+                !i.modifiers.ctrl
+                    && !i.modifiers.alt
+                    && !i.modifiers.command
+                    && i.events.iter().any(|e| {
+                        matches!(e, egui::Event::Text(s) if !s.is_empty() && !s.chars().any(|c| c.is_control()))
+                    })
+            });
+            if typed {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
         }
         let focused = ui.memory(|m| m.has_focus(id));
         // While the command list is up, arrows move in it and Enter/Tab pick.
@@ -5391,6 +5463,87 @@ impl RustCord {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Discord-style popout shown when clicking an inline custom or standard emoji in chat.
+    pub fn emoji_info_popout_ui(&mut self, ctx: &egui::Context) {
+        let key = egui::Id::new("emoji_info_popout");
+        let Some(pop) = ctx.data(|d| d.get_temp::<EmojiInfoPopout>(key)) else {
+            return;
+        };
+        let t = self.theme.clone();
+        let screen = ctx.screen_rect();
+        let pos = pos2(
+            pop.at.x.clamp(screen.left() + 12.0, (screen.right() - 296.0).max(screen.left() + 12.0)),
+            pop.at.y.clamp(screen.top() + 12.0, (screen.bottom() - 140.0).max(screen.top() + 12.0)),
+        );
+        let mut close = false;
+        let mut copy = false;
+        let mut open_url: Option<String> = None;
+        let area = egui::Area::new(egui::Id::new("emoji_info_area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(t.bg_floating)
+                    .rounding(10.0)
+                    .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                    .inner_margin(Margin::same(12.0))
+                    .shadow(egui::Shadow { offset: vec2(0.0, 6.0), blur: 18.0, spread: 0.0, color: Color32::from_black_alpha(110) })
+                    .show(ui, |ui| {
+                        ui.set_width(260.0);
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Image::new(pop.url.clone()).fit_to_exact_size(vec2(48.0, 48.0)));
+                            ui.add_space(10.0);
+                            ui.vertical(|ui| {
+                                ui.label(bold(&pop.label).size(15.0).color(t.header_primary));
+                                ui.add_space(2.0);
+                                ui.label(RichText::new(&pop.subtitle).size(12.5).color(t.text_muted));
+                            });
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("Copy Emoji").size(12.5).color(Color32::WHITE))
+                                        .fill(t.accent)
+                                        .rounding(6.0),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                copy = true;
+                                close = true;
+                            }
+                            if let Some(u) = &pop.open_url {
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Open Image").size(12.5).color(t.header_primary))
+                                            .fill(t.bg_secondary)
+                                            .rounding(6.0),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    open_url = Some(u.clone());
+                                    close = true;
+                                }
+                            }
+                        });
+                    });
+            });
+        if copy {
+            ctx.copy_text(pop.copy_text);
+            self.toast("Emoji copied.", false);
+        }
+        if let Some(u) = open_url {
+            ctx.open_url(egui::OpenUrl::new_tab(u));
+        }
+        let now = ctx.cumulative_pass_nr();
+        let outside = now > pop.opened_frame + 1 && super::pressed_outside(ctx, area.response.rect);
+        if close || outside || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            ctx.data_mut(|d| d.remove::<EmojiInfoPopout>(key));
         }
     }
 }

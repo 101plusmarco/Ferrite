@@ -447,6 +447,7 @@ impl RustCord {
         self.tag_popout_ui(ctx);
         self.tag_adopt_ui(ctx);
         self.sticker_popout_ui(ctx);
+        self.emoji_info_popout_ui(ctx);
         self.server_dialog_ui(ctx);
         self.add_server_ui(ctx);
         self.badges_ui(ctx);

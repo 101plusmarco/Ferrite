@@ -52,8 +52,6 @@ on windows, you can also build the standalone installer (`dist\FerriteSetup-<ver
 
 ## licence
 
-kept under the [PolyForm Noncommercial License 1.0.0](LICENSE) from upstream (`crates/voice` stays under MIT OR Apache-2.0, see [crates/voice/NOTICE.md](crates/voice/NOTICE.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
-
 screw your stupid "required notice"
 
 ---

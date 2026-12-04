@@ -3177,6 +3177,16 @@ impl RustCord {
             if !labels.iter().any(|(k, _)| *k == tab) && !(matches!(tab, TAB_BOARD | TAB_FIRST) && profile.is_none()) {
                 tab = if tab == TAB_FIRST { labels[0].0 } else { TAB_ACTIVITY };
             }
+            const EMPTY_ACTIVITY_SUBS: [&str; 7] = [
+                "They must be shy.",
+                "Maybe they're just lurking.",
+                "Keeping it low-key today.",
+                "Nothing going on right now, say hi!",
+                "Quiet on the activity front.",
+                "Must be touching grass right now.",
+                "No activity shared yet, drop them a friendly hello to start chatting.",
+            ];
+            let pick_id = egui::Id::new(("activity_empty_pick", user.id.0));
             rui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 24.0;
                 for (kind, label) in labels.iter() {
@@ -3200,6 +3210,14 @@ impl RustCord {
                     }
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         tab = *kind;
+                        if *kind == TAB_ACTIVITY {
+                            let prev = ui.ctx().data(|d| d.get_temp::<usize>(pick_id)).unwrap_or(0);
+                            let mut next = rand::random::<usize>() % EMPTY_ACTIVITY_SUBS.len();
+                            if next == prev {
+                                next = (prev + 1) % EMPTY_ACTIVITY_SUBS.len();
+                            }
+                            ui.ctx().data_mut(|d| d.insert_temp(pick_id, next));
+                        }
                     }
                 }
             });
@@ -3208,7 +3226,7 @@ impl RustCord {
             // (8 px to the panel, whose content starts 10 px in; the row
             // above already left this layout's own 3 px.)
             rui.add_space(18.0 - rui.spacing().item_spacing.y);
-            let name = user.display_name().to_string();
+            let name = self.store.friend_nickname(user.id).map(String::from).unwrap_or_else(|| user.display_name().to_string());
             ScrollArea::vertical().id_salt("full_profile_right").auto_shrink([false, false]).show(&mut rui, |ui| {
                 ui.set_width(right.width());
                 match tab {
@@ -3280,11 +3298,17 @@ impl RustCord {
                             self.recent_activity_ui(ui, &ct, &recent);
                         }
                         if acts.is_empty() && recent.is_empty() {
+                            let idx = ui.ctx().data(|d| d.get_temp::<usize>(pick_id)).unwrap_or_else(|| {
+                                let n = rand::random::<usize>() % EMPTY_ACTIVITY_SUBS.len();
+                                ui.ctx().data_mut(|d| d.insert_temp(pick_id, n));
+                                n
+                            });
+                            let sub = EMPTY_ACTIVITY_SUBS[idx % EMPTY_ACTIVITY_SUBS.len()];
                             ui.add_space((right.height() * 0.3).max(40.0));
                             ui.vertical_centered(|ui| {
-                                ui.label(bold(format!("{name} doesn’t have any activity to share here")).size(17.0).color(t.header_primary));
+                                ui.label(bold(format!("{name} doesn't have any activity to share here")).size(17.0).color(t.header_primary));
                                 ui.add_space(6.0);
-                                ui.label(RichText::new("No activity shared yet – drop them a friendly hello to start chatting").size(14.0).color(t.text_normal));
+                                ui.label(RichText::new(sub).size(14.0).color(t.text_normal));
                                 if !is_me {
                                     ui.add_space(16.0);
                                     let b = Button::new(RichText::new(format!("{}  Message", icon::MESSAGE)).font(icon_font(14.0)).color(t.header_primary)).fill(overlay(0.16)).rounding(8.0).min_size(vec2(0.0, 32.0));
