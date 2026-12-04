@@ -132,8 +132,74 @@ impl RustCord {
     pub fn open_guild_menu(&mut self, guild: Id, at: Pos2) {
         self.server_menu = None;
         self.channel_menu = None;
+        self.folder_menu = None;
         self.guild_menu = Some((guild, at, self.ctx.cumulative_pass_nr()));
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
+    }
+
+    /// Right-click on a server folder.
+    pub fn open_folder_menu(&mut self, folder: u64, at: Pos2) {
+        self.server_menu = None;
+        self.channel_menu = None;
+        self.guild_menu = None;
+        self.folder_menu = Some((folder, at, self.ctx.cumulative_pass_nr()));
+        self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
+    }
+
+    /// Server folder context menu (Mark Folder As Read, expand/collapse).
+    pub fn folder_menu_ui(&mut self, ctx: &egui::Context) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum FolderAct {
+            MarkRead,
+            Toggle,
+            CollapseAll,
+        }
+        let Some((fid, at, opened)) = self.folder_menu else { return };
+        let Some(folder) = self.store.folders.iter().find(|f| f.id == Some(fid)) else {
+            self.folder_menu = None;
+            return;
+        };
+        let has_unread = folder.guild_ids.iter().any(|g| self.store.guild_has_unread(*g));
+        let expanded = self.expanded_folders.contains(&fid);
+        let mut rows = vec![
+            Row::Item {
+                glyph: None,
+                label: "Mark Folder As Read".into(),
+                sub: None,
+                act: FolderAct::MarkRead,
+                danger: false,
+                enabled: has_unread,
+            },
+            Row::Sep,
+            item(None, if expanded { "Collapse Folder" } else { "Expand Folder" }, FolderAct::Toggle),
+        ];
+        if !self.expanded_folders.is_empty() {
+            rows.push(item(None, "Collapse All Folders", FolderAct::CollapseAll));
+        }
+        let t = self.theme.clone();
+        let mut picked = None;
+        let mut rects = Vec::new();
+        draw_menu(ctx, &t, egui::Id::new("folder_menu"), at, &rows, 0, &mut picked, &mut rects);
+        let now = ctx.cumulative_pass_nr();
+        let outside = now > opened + 1
+            && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
+        if picked.is_some() || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.folder_menu = None;
+        }
+        match picked {
+            Some(FolderAct::MarkRead) => self.mark_folder_read(fid),
+            Some(FolderAct::Toggle) => {
+                if !self.expanded_folders.remove(&fid) {
+                    self.expanded_folders.insert(fid);
+                }
+                crate::features::save_open_folders(self.config_dir.as_deref(), &self.expanded_folders);
+            }
+            Some(FolderAct::CollapseAll) => {
+                self.expanded_folders.clear();
+                crate::features::save_open_folders(self.config_dir.as_deref(), &self.expanded_folders);
+            }
+            None => {}
+        }
     }
 
     /// Discord's guild context menu (the server icon's right-click menu).
@@ -397,6 +463,44 @@ impl RustCord {
         }
     }
 
+    /// "Mark Folder As Read": every unread channel and thread across every
+    /// server in the folder, bulk-acked in chunks of 100 like Discord.
+    pub fn mark_folder_read(&mut self, folder_id: u64) {
+        let Some(guilds) = self
+            .store
+            .folders
+            .iter()
+            .find(|f| f.id == Some(folder_id))
+            .map(|f| f.guild_ids.clone())
+        else {
+            return;
+        };
+        let guild_set: std::collections::HashSet<Id> = guilds.into_iter().collect();
+        let ids: Vec<Id> = self
+            .store
+            .channels
+            .values()
+            .filter(|c| c.guild_id.is_some_and(|g| guild_set.contains(&g)) && self.store.channel_has_unread(c.id))
+            .map(|c| c.id)
+            .collect();
+        let mut states = Vec::new();
+        for ch in ids {
+            self.unread_marker.remove(&ch);
+            if let Some(msg) = self.store.mark_read(ch) {
+                states.push(json!({ "channel_id": ch.to_string(), "message_id": msg.to_string(), "read_state_type": 0 }));
+            }
+        }
+        if self
+            .new_since
+            .is_some_and(|n| self.store.channels.get(&n.channel).and_then(|c| c.guild_id).is_some_and(|g| guild_set.contains(&g)))
+        {
+            self.new_since = None;
+        }
+        for chunk in states.chunks(100) {
+            self.api("gm:ack", Method::POST, "/read-states/ack-bulk", Some(json!({ "read_states": chunk })));
+        }
+    }
+
     /// "Show All Channels" (Community servers): switch between every channel
     /// and only the ones you picked. Like Discord, switching it off the first
     /// time picks every channel you can see, so nothing disappears.
@@ -447,6 +551,7 @@ impl RustCord {
     /// The dialogs opened from the server menus (called every frame).
     pub fn guild_dialog_ui(&mut self, ctx: &egui::Context) {
         self.guild_menu_ui(ctx);
+        self.folder_menu_ui(ctx);
         self.channel_menu_ui(ctx);
         for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident", "pp:save"] {
             match self.api_take(tag) {

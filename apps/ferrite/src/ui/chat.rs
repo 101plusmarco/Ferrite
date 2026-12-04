@@ -94,6 +94,23 @@ pub enum UiAction {
     PickMessage { channel: Id, msg: Id },
 }
 
+/// Smoothly animated scroll-to-bottom state triggered when sending a message.
+#[derive(Clone, Copy)]
+pub struct SmoothBottom {
+    pub started_at: f64,
+    pub from_y: f32,
+    pub last_y: f32,
+    pub from_fill: f32,
+    pub to_fill: f32,
+    pub duration: f32,
+}
+
+impl SmoothBottom {
+    pub fn armed() -> Self {
+        Self { started_at: 0.0, from_y: 0.0, last_y: 0.0, from_fill: -1.0, to_fill: -1.0, duration: 0.22 }
+    }
+}
+
 /// The message the chat should scroll to next frame (egui temp data per channel).
 fn jump_id(ch: Id) -> egui::Id {
     egui::Id::new(("jump_to", ch.0))
@@ -725,6 +742,7 @@ impl RustCord {
         self.message_select_input(ch);
 
         let (mut open_pins, mut toggle_members, mut do_search, mut toggle_profile) = (false, false, false, false);
+        let mut toggle_fav = false;
         let mut open_notify: Option<Rect> = None;
         let (mut start_call, mut start_video, mut toggle_group_members, mut open_invite) = (false, false, false, false);
         let mut open_threads: Option<Pos2> = None;
@@ -871,9 +889,26 @@ impl RustCord {
                                 }
                             }
                         }
+                        let is_fav = self.store.is_favorite(ch);
+                        let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                        let star_col = if is_fav {
+                            Color32::from_rgb(0xf0, 0xb2, 0x32)
+                        } else if resp.hovered() {
+                            t.interactive_hover
+                        } else {
+                            t.interactive_normal
+                        };
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::STAR, icon_font(18.0), star_col);
+                        toggle_fav = resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(if is_fav { "Remove from Favourites" } else { "Add to Favourites" })
+                            .clicked();
                     });
                 });
             });
+        if toggle_fav {
+            self.toggle_favorite_channel(ch);
+        }
         if let Some(rect) = open_notify {
             self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::Notify(ch), rect);
         }
@@ -925,7 +960,7 @@ impl RustCord {
         self.chat_side_panel(ui);
         // A call in this DM: Discord's call area above the messages.
         if channel.guild_id.is_none() && self.dm_call_visible(ch) {
-            let height = (ui.available_height() * 0.42).clamp(200.0, 300.0);
+            let height = (ui.available_height() * 0.34).clamp(184.0, 240.0);
             TopBottomPanel::top("dm_call_area")
                 .show_separator_line(false)
                 .exact_height(height)
@@ -1017,6 +1052,7 @@ impl RustCord {
         }
 
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary))).show_inside(ui, |ui| {
+            self.handle_chat_escape(ui, ch);
             let mut actions = Vec::new();
             let mut editing = self.editing.take();
             super::gray_text(ui, true);
@@ -1067,6 +1103,7 @@ impl RustCord {
                 });
         }
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary))).show_inside(ui, |ui| {
+            self.handle_chat_escape(ui, ch);
             let mut actions = Vec::new();
             let mut editing = self.editing.take();
             super::gray_text(ui, true);
@@ -1078,6 +1115,46 @@ impl RustCord {
             }
         });
         close
+    }
+
+    fn no_chat_overlay(&self) -> bool {
+        self.compose.text_menu.is_none()
+            && self.compose.plus_menu.is_none()
+            && self.compose.expression.is_none()
+            && self.compose.poll.is_none()
+            && self.compose.schedule_dialog.is_none()
+            && self.compose.new_thread.is_none()
+            && self.emoji_picker.is_none()
+            && self.context_menu.is_none()
+            && self.profile.is_none()
+            && self.full_profile.is_none()
+            && self.editing.is_none()
+            && self.viewer.is_none()
+            && self.switcher.is_none()
+            && !self.settings_open
+            && !self.server_settings_is_open()
+            && self.pins.is_none()
+            && self.inbox.is_none()
+            && self.guild_menu.is_none()
+            && self.folder_menu.is_none()
+            && self.channel_menu.is_none()
+    }
+
+    /// Pressing Escape in any channel (including read-only ones) smoothly scrolls
+    /// back to the bottom if scrolled up, or marks the channel read.
+    fn handle_chat_escape(&mut self, ui: &mut Ui, ch: Id) {
+        if !self.no_chat_overlay() {
+            return;
+        }
+        if !ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            return;
+        }
+        let scrolled_up = ui.data(|d| d.get_temp::<bool>(egui::Id::new(("chat_scrolled_up", ch.0)))).unwrap_or(false);
+        if scrolled_up {
+            self.jump_to_present(ch);
+        } else if self.new_since.is_some_and(|n| n.channel == ch) || self.unread_marker.contains_key(&ch) || self.store.channel_has_unread(ch) {
+            self.mark_channel_read(ch);
+        }
     }
 
     /// Rencord's MessageSelect, before the chat is drawn: whether Ctrl + Shift
@@ -1609,12 +1686,19 @@ impl RustCord {
         // those frames.
         let scroll_bottom_id = egui::Id::new(("scroll_bottom", ch.0));
         let want_bottom = ui.data(|d| d.get_temp::<bool>(scroll_bottom_id)).unwrap_or(false);
+        let smooth_bottom_id = egui::Id::new(("smooth_bottom", ch.0));
+        let mut smooth_bottom = ui.data(|d| d.get_temp::<SmoothBottom>(smooth_bottom_id));
         let jump_pending = ui.data(|d| d.get_temp::<(Id, f64, bool)>(jump_id(ch))).is_some_and(|j| !j.2);
+        if (want_bottom || jump_pending) && smooth_bottom.is_some() {
+            smooth_bottom = None;
+            ui.data_mut(|d| d.remove::<SmoothBottom>(smooth_bottom_id));
+        }
+        let smooth_active = smooth_bottom.is_some();
         let restoring = self.scroll_restore.get().filter(|r| r.0 == ch);
-        if (jump_pending || want_bottom) && restoring.is_some() {
+        if (jump_pending || want_bottom || smooth_active) && restoring.is_some() {
             self.scroll_restore.set(None);
         }
-        let restoring = restoring.filter(|_| !jump_pending && !want_bottom);
+        let restoring = restoring.filter(|_| !jump_pending && !want_bottom && !smooth_active);
         // Put back only once the live messages (not the cached copy shown
         // while connecting) include that message; until then the chat stays
         // at the bottom.
@@ -1657,9 +1741,10 @@ impl RustCord {
         let mut keep_place = 0.0f32;
         let mut jump_offset: Option<f32> = None;
         let mut at_bottom_now = true;
+        let mut short_fill_drop: Option<(f32, f32)> = None;
         let scroll = ScrollArea::vertical()
             .id_salt(("messages", ch.0))
-            .stick_to_bottom(!restore_ready && !jump_pending && !cm.viewing_history)
+            .stick_to_bottom(!restore_ready && !jump_pending && !cm.viewing_history && !smooth_active)
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(list_style.clone());
@@ -1681,7 +1766,18 @@ impl RustCord {
                 // (Not measured yet: a full view of room, so the first frame already has
                 // the messages at the bottom instead of jumping down a frame later.)
                 let content_h = ui.data(|d| d.get_temp::<f32>(fill_id)).unwrap_or(0.0);
-                let fill = (viewport.height() - content_h).floor().max(0.0);
+                let raw_fill = (viewport.height() - content_h).floor().max(0.0);
+                let fill = if let Some(sb) = smooth_bottom {
+                    if sb.started_at > 0.0 && sb.from_fill >= 0.0 && sb.to_fill >= 0.0 && (sb.from_fill - sb.to_fill).abs() > 0.5 {
+                        let p = ((ui.input(|i| i.time) - sb.started_at) as f32 / sb.duration).clamp(0.0, 1.0);
+                        let eased = 1.0 - (1.0 - p).powi(3);
+                        (sb.from_fill + (sb.to_fill - sb.from_fill) * eased).max(0.0)
+                    } else {
+                        raw_fill
+                    }
+                } else {
+                    raw_fill
+                };
                 if fill > 0.0 && !cm.has_more {
                     ui.add_space(fill);
                 }
@@ -1702,7 +1798,7 @@ impl RustCord {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
                     }
                     ui.add_space(16.0);
-                    if !cm.loading && cm.error.is_none() && !jump_pending && !jump_scrolling && !want_bottom && viewport.top() < placeholder.height + 600.0 {
+                    if !cm.loading && cm.error.is_none() && !jump_pending && !jump_scrolling && !want_bottom && !smooth_active && viewport.top() < placeholder.height + 600.0 {
                         actions.push(UiAction::LoadOlder(ch));
                     }
                 } else if cm.loaded && channel.kind == channel_kind::DM {
@@ -1824,6 +1920,7 @@ impl RustCord {
                         && !jump_pending
                         && !jump_scrolling
                         && !want_bottom
+                        && !smooth_active
                         && viewport.bottom() > ui.cursor().top() - origin - 600.0
                     {
                         actions.push(UiAction::LoadNewer(ch));
@@ -1851,7 +1948,7 @@ impl RustCord {
                             self.scroll_restore.set(None);
                         }
                     }
-                } else if !jump_pending && jump.is_none() && cm.loaded && !cm.from_cache {
+                } else if !jump_pending && jump.is_none() && !smooth_active && cm.loaded && !cm.from_cache {
                     // Remember where you are in this chat for coming back to it
                     // this session; at the bottom there's nothing to keep.
                     let now = new_anchor.filter(|_| !at_bottom).map(|(id, y)| (id, viewport.top() - y));
@@ -1894,13 +1991,19 @@ impl RustCord {
                 let content_h = ui.cursor().top() - content_top + 8.0;
                 let before = ui.data(|d| d.get_temp::<f32>(fill_id));
                 ui.data_mut(|d| d.insert_temp(fill_id, content_h));
+                if smooth_active && !cm.has_more {
+                    let target_fill = (viewport.height() - content_h).floor().max(0.0);
+                    if raw_fill > target_fill + 0.5 {
+                        short_fill_drop = Some((raw_fill, target_fill));
+                    }
+                }
                 // The chat's height changed (first open, the live messages replacing the
                 // saved copy, a new message) while it shows its bottom: egui only moves
                 // the scroll position after this frame, so the frame would be drawn at
                 // the old position and the chat would visibly jump. Lay it out again
-                // instead of showing that frame.
+                // instead of showing that frame (unless smoothly animating a sent message).
                 let at_bottom = before.is_none_or(|h| viewport.bottom() >= h + fill - 12.0);
-                if at_bottom && before.is_none_or(|h| (h - content_h).abs() > 0.5) {
+                if !smooth_active && at_bottom && before.is_none_or(|h| (h - content_h).abs() > 0.5) {
                     ui.ctx().request_discard("chat height changed");
                 }
             });
@@ -1916,6 +2019,52 @@ impl RustCord {
             state.store(ui.ctx(), scroll.id);
             ui.data_mut(|d| d.remove::<bool>(scroll_bottom_id));
             ui.ctx().request_discard("scrolled to bottom");
+        } else if let Some(mut sb) = smooth_bottom {
+            let max_y = (scroll.content_size.y - scroll.inner_rect.height()).max(0.0);
+            let now = ui.input(|i| i.time);
+            let user_scrolled = ui.rect_contains_pointer(list_rect)
+                && ui.input(|i| i.raw_scroll_delta.y.abs() > 0.1 || i.smooth_scroll_delta.y.abs() > 0.1);
+            if user_scrolled {
+                ui.data_mut(|d| d.remove::<SmoothBottom>(smooth_bottom_id));
+            } else {
+                let cur_y = scroll.state.offset.y;
+                if sb.started_at == 0.0 {
+                    sb.started_at = now;
+                    sb.from_y = cur_y;
+                    sb.last_y = cur_y;
+                    if let Some((from_f, to_f)) = short_fill_drop {
+                        sb.from_fill = from_f;
+                        sb.to_fill = to_f;
+                    }
+                    let dist = (max_y - cur_y).abs();
+                    sb.duration = (0.20 + (dist / 2200.0) * 0.14).clamp(0.20, 0.34);
+                    if dist < 0.5 && sb.from_fill < 0.0 {
+                        ui.data_mut(|d| d.remove::<SmoothBottom>(smooth_bottom_id));
+                    } else {
+                        ui.data_mut(|d| d.insert_temp(smooth_bottom_id, sb));
+                        ui.ctx().request_repaint();
+                    }
+                } else if (cur_y - sb.last_y).abs() > 2.5 && sb.from_fill < 0.0 {
+                    ui.data_mut(|d| d.remove::<SmoothBottom>(smooth_bottom_id));
+                } else {
+                    let p = ((now - sb.started_at) as f32 / sb.duration).clamp(0.0, 1.0);
+                    let eased = 1.0 - (1.0 - p).powi(3);
+                    let next_y = sb.from_y + (max_y - sb.from_y) * eased;
+                    let mut state = scroll.state;
+                    if p >= 1.0 || ((max_y - next_y).abs() < 0.5 && sb.from_fill < 0.0) {
+                        state.offset.y = max_y;
+                        state.store(ui.ctx(), scroll.id);
+                        ui.data_mut(|d| d.remove::<SmoothBottom>(smooth_bottom_id));
+                        ui.ctx().request_repaint();
+                    } else {
+                        state.offset.y = next_y;
+                        state.store(ui.ctx(), scroll.id);
+                        sb.last_y = next_y;
+                        ui.data_mut(|d| d.insert_temp(smooth_bottom_id, sb));
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
         } else if let Some(target_y) = jump_offset {
             let max_y = (scroll.content_size.y - scroll.inner_rect.height()).max(0.0);
             let mut state = scroll.state;
@@ -3960,40 +4109,43 @@ impl RustCord {
         let send = focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter));
         // Appearance → Chat Box → "Show send message button".
         let mut send_clicked = false;
-        // Escape cancels reply, or jumps back to the bottom of the channel and marks read.
-        let no_overlay = self.compose.text_menu.is_none()
-            && self.context_menu.is_none()
-            && self.profile.is_none()
-            && self.full_profile.is_none()
-            && self.editing.is_none()
-            && self.viewer.is_none()
-            && self.switcher.is_none()
-            && !self.settings_open
-            && self.pins.is_none()
-            && self.inbox.is_none();
+        // Escape in composer cancels voice recording, queued upload, or reply; smooth scroll & mark read
+        // are handled for every channel (including read-only ones) in `handle_chat_escape`.
+        let no_overlay = self.no_chat_overlay();
         if no_overlay && ui.input(|i| i.key_pressed(Key::Escape)) {
-            let scrolled_up = ui.data(|d| d.get_temp::<bool>(egui::Id::new(("chat_scrolled_up", ch.0)))).unwrap_or(false);
-            if self.reply.is_some() {
+            if matches!(&self.compose.voice_msg, Some(crate::features::VoiceMsgDraft::Recording { channel, .. }) if *channel == ch) {
+                ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                self.discard_voice_msg();
+            } else if let Some(last) = self.uploads.get(&ch).and_then(|u| u.len().checked_sub(1)) {
+                ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                self.remove_upload(ch, last);
+            } else if self.reply.is_some() {
+                ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
                 cancel_reply = true;
-            } else if scrolled_up {
-                self.jump_to_present(ch);
-            } else if self.new_since.is_some_and(|n| n.channel == ch) || self.unread_marker.contains_key(&ch) || self.store.channel_has_unread(ch) {
-                self.mark_channel_read(ch);
             }
         }
         if cancel_reply {
             self.reply = None;
         }
+        if self.compose.voice_msg.as_ref().is_some_and(|v| v.channel() == ch) {
+            let replying = self.reply.as_ref().is_some_and(|r| r.channel == ch);
+            self.voice_msg_composer(ui, ch, replying);
+            return;
+        }
 
         let mut draft = self.drafts.remove(&ch).unwrap_or_default();
         // Ctrl+V with files or a picture on the clipboard: they become uploads,
         // like Discord (and any text that came with them isn't pasted too).
-        let pasting = focused && (self.compose.paste_key || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
+        // Works both when the composer is focused and when nothing else is focused.
+        let can_paste_clip = focused || (self.no_chat_overlay() && ui.memory(|m| m.focused().is_none()));
+        let pasting = can_paste_clip && (self.compose.paste_key || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
         if pasting {
             self.compose.paste_key = false;
             if let Some(clip) = crate::clipboard::read_attachments() {
                 ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
                 self.add_clip(ch, clip);
+                self.compose.blurred = None;
+                ui.memory_mut(|m| m.request_focus(id));
             }
         }
         // An emoji is one thing to the keyboard, like Discord: Backspace / Delete
@@ -4034,6 +4186,7 @@ impl RustCord {
         let mut misspelled: Vec<std::ops::Range<usize>> = Vec::new();
         let mut clicked_word: Option<std::ops::Range<usize>> = None;
         let mut apps = false;
+        let mut start_voice = false;
         // Discord: 56 px inside a 1 px border, 8 px corners; over a client theme
         // the gradient with its 50 % black overlay (like the user panel).
         let themed = t.gradient.is_some();
@@ -4083,7 +4236,7 @@ impl RustCord {
 
                     // Gift, GIF, sticker, emoji and Apps sit on the right: 32 px
                     // buttons 8 px apart, 12 px from the edge.
-                    let buttons = if condensed { 3.0 } else { 5.0 } + if self.prefs.send_button { 1.0 } else { 0.0 };
+                    let buttons = if condensed { 4.0 } else { 6.0 } + if self.prefs.send_button { 1.0 } else { 0.0 };
                     let w = (ui.available_width() - (buttons * 40.0 + 12.0)).max(60.0);
                     // Emoji show as pictures while you type, like Discord: the
                     // layouter leaves a gap for each and the images go on top.
@@ -4243,6 +4396,12 @@ impl RustCord {
                     let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
                     super::compose_tools::paint_apps(ui.painter(), r.center(), c);
                     apps = b.on_hover_text("Apps").clicked();
+
+                    // Voice message recorder button (uses the same Voice & Video audio settings).
+                    let (r, b) = button(ui, false);
+                    let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::MIC, icon_font(19.0), c);
+                    start_voice = b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Record Voice Message").clicked();
                     if self.prefs.send_button {
                         let (r, b) = button(ui, false);
                         let ready = !draft.trim().is_empty();
@@ -4282,6 +4441,9 @@ impl RustCord {
             draft = "/".into();
             self.compose.apps_dismissed = None;
             ui.memory_mut(|m| m.request_focus(id));
+        }
+        if start_voice {
+            self.start_voice_recording(ch);
         }
 
         self.compose.composer_rect = Some((ch, composer_frame));
@@ -4429,6 +4591,294 @@ impl RustCord {
             p.galley(pos2(band.left() + 16.0 + 24.0, band.center().y - galley.size().y / 2.0), galley, t.text_normal);
             if animate {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+
+    /// Voice message recorder / preview bar shown in place of the text composer.
+    fn voice_msg_composer(&mut self, ui: &mut Ui, ch: Id, replying: bool) {
+        use crate::features::{VoiceMsgDraft, VOICE_PREVIEW_URL};
+        let t = self.theme.clone();
+        let themed = t.gradient.is_some();
+        let bg_slot = ui.painter().add(egui::Shape::Noop);
+        let brand = Color32::from_rgb(0x58, 0x65, 0xf2);
+        let brand_hover = Color32::from_rgb(0x47, 0x52, 0xc4);
+        let rec_red = Color32::from_rgb(0xf2, 0x3f, 0x43);
+
+        enum Action {
+            None,
+            Discard,
+            StopToPreview,
+            ReRecord,
+            TogglePlay,
+            Seek(f32),
+            SendNow,
+        }
+        let mut action = Action::None;
+        let mut rec_err: Option<&'static str> = None;
+        let mut hit_limit = false;
+
+        let resp = Frame::none()
+            .fill(if themed { Color32::TRANSPARENT } else { t.input_bg })
+            .stroke(Stroke::new(1.0_f32, t.border_subtle))
+            .rounding(if replying { Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 } } else { Rounding::same(8.0) })
+            .inner_margin(Margin { left: 1.0, right: 1.0, top: 1.0, bottom: 1.0 })
+            .show(ui, |ui| {
+                let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+                let cy = bar.center().y;
+
+                // Left: Trash / cancel button.
+                let trash_r = Rect::from_center_size(pos2(bar.left() + 26.0, cy), vec2(32.0, 32.0));
+                let trash = ui.interact(trash_r, ui.id().with("vm_trash"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                if trash.hovered() {
+                    ui.painter().rect_filled(trash_r, 8.0, crate::style::rgba(242, 63, 67, 36));
+                }
+                ui.painter().text(trash_r.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(17.0), if trash.hovered() { rec_red } else { t.interactive_normal });
+
+                // Right: Send button + secondary button (Stop/Preview or Re-record).
+                let send_r = Rect::from_center_size(pos2(bar.right() - 26.0, cy), vec2(34.0, 34.0));
+                let aux_r = Rect::from_center_size(pos2(send_r.left() - 24.0, cy), vec2(32.0, 32.0));
+
+                match self.compose.voice_msg.as_ref() {
+                    Some(VoiceMsgDraft::Recording { recorder, .. }) => {
+                        if let Some(err) = recorder.error() {
+                            rec_err = Some(err);
+                        }
+                        if recorder.is_full() {
+                            hit_limit = true;
+                        }
+                        if trash.on_hover_text("Cancel recording").clicked() {
+                            action = Action::Discard;
+                        }
+                        let dur = recorder.duration_secs();
+                        let bars = recorder.live_bars();
+
+                        // Pulsing red dot + live timer.
+                        let now = ui.input(|i| i.time);
+                        let pulse = if super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed) {
+                            1.0
+                        } else {
+                            0.45 + 0.55 * ((now * 4.0).sin() as f32 * 0.5 + 0.5)
+                        };
+                        let dot_x = trash_r.right() + 18.0;
+                        ui.painter().circle_filled(pos2(dot_x, cy), 5.0, rec_red.gamma_multiply(pulse));
+                        let time_str = crate::audio::fmt_time(std::time::Duration::from_secs_f64(dur));
+                        let time_g = ui.painter().layout_no_wrap(time_str, FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+                        let time_x = dot_x + 12.0;
+                        ui.painter().galley(pos2(time_x, cy - time_g.size().y * 0.5), time_g.clone(), t.header_primary);
+
+                        // Live scrolling waveform.
+                        let wave_rect = Rect::from_min_max(
+                            pos2(time_x + time_g.size().x.max(36.0) + 14.0, bar.top() + 12.0),
+                            pos2(aux_r.left() - 14.0, bar.bottom() - 12.0),
+                        );
+                        if wave_rect.width() > 24.0 {
+                            let bar_w = 3.0f32;
+                            let gap = 2.0f32;
+                            let step = bar_w + gap;
+                            let slots = ((wave_rect.width() + gap) / step).floor().max(4.0) as usize;
+                            let start_idx = bars.len().saturating_sub(slots);
+                            let visible = &bars[start_idx..];
+                            let offset = slots.saturating_sub(visible.len());
+                            for i in 0..slots {
+                                let sample = if i < offset {
+                                    0.0
+                                } else {
+                                    visible[i - offset] as f32 / 255.0
+                                };
+                                let h = (4.0 + sample * (wave_rect.height() - 4.0)).round();
+                                let x = wave_rect.left() + i as f32 * step;
+                                let r = Rect::from_center_size(pos2(x + bar_w * 0.5, cy), vec2(bar_w, h));
+                                let color = if i < offset {
+                                    t.interactive_muted.gamma_multiply(0.45)
+                                } else {
+                                    let fade = ((i - offset + 1) as f32 / 8.0).clamp(0.35, 1.0);
+                                    rec_red.lerp_to_gamma(t.header_primary, 0.55).gamma_multiply(fade)
+                                };
+                                ui.painter().rect_filled(r, 1.5, color);
+                            }
+                        }
+
+                        // Stop & Preview button.
+                        let can_stop = dur >= 0.15;
+                        let stop_b = ui.interact(aux_r, ui.id().with("vm_stop"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        ui.painter().rect_filled(aux_r, 8.0, if stop_b.hovered() && can_stop { t.bg_hover } else { crate::style::overlay(0.14) });
+                        let sq = Rect::from_center_size(aux_r.center(), vec2(11.0, 11.0));
+                        ui.painter().rect_filled(sq, 2.5, if can_stop { t.header_primary } else { t.text_muted });
+                        if stop_b.on_hover_text("Stop & Preview").clicked() && can_stop {
+                            action = Action::StopToPreview;
+                        }
+
+                        // Send immediately button.
+                        let send_b = ui.interact(send_r, ui.id().with("vm_send_rec"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        ui.painter().rect_filled(send_r, 8.0, if !can_stop { brand.gamma_multiply(0.4) } else if send_b.hovered() { brand_hover } else { brand });
+                        let c = send_r.center();
+                        let plane = [c + vec2(-7.0, -7.0), c + vec2(8.0, 0.0), c + vec2(-7.0, 7.0), c + vec2(-4.0, 0.0)];
+                        let ink = if can_stop { Color32::WHITE } else { crate::style::rgba(255, 255, 255, 120) };
+                        ui.painter().add(Shape::convex_polygon(vec![plane[0], plane[1], plane[3]], ink, Stroke::NONE));
+                        ui.painter().add(Shape::convex_polygon(vec![plane[3], plane[1], plane[2]], ink, Stroke::NONE));
+                        if send_b.on_hover_text("Send Voice Message").clicked() && can_stop {
+                            action = Action::SendNow;
+                        }
+
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                    }
+                    Some(VoiceMsgDraft::Preview { duration_secs, waveform, .. }) => {
+                        if trash.on_hover_text("Discard voice message").clicked() {
+                            action = Action::Discard;
+                        }
+                        let st = self.audio.state(VOICE_PREVIEW_URL);
+                        let total = st.duration.unwrap_or_else(|| std::time::Duration::from_secs_f64(*duration_secs));
+                        let frac = if total.as_secs_f32() > 0.0 && (st.playing || st.position > std::time::Duration::ZERO) {
+                            (st.position.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+
+                        // Circular Blurple play / pause button.
+                        let play_r = Rect::from_center_size(pos2(trash_r.right() + 24.0, cy), vec2(32.0, 32.0));
+                        let play_b = ui.interact(play_r, ui.id().with("vm_play"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        ui.painter().circle_filled(play_r.center(), 16.0, if play_b.hovered() { brand_hover } else { brand });
+                        let glyph = if st.playing { icon::PAUSE } else { icon::PLAY };
+                        let tweak = if st.playing { 0.0 } else { 1.0 };
+                        ui.painter().text(play_r.center() + vec2(tweak, 0.0), Align2::CENTER_CENTER, glyph, icon_font(14.0), Color32::WHITE);
+                        if play_b.on_hover_text(if st.playing { "Pause preview" } else { "Play preview" }).clicked() {
+                            action = Action::TogglePlay;
+                        }
+
+                        // Duration / playback position label (right of waveform).
+                        let time_str = if st.playing || st.position > std::time::Duration::ZERO {
+                            format!("{} / {}", crate::audio::fmt_time(st.position), crate::audio::fmt_time(total))
+                        } else {
+                            crate::audio::fmt_time(total)
+                        };
+                        let time_g = ui.painter().layout_no_wrap(time_str, FontId::proportional(13.0), t.text_muted);
+                        let time_left = aux_r.left() - 12.0 - time_g.size().x;
+                        ui.painter().galley(pos2(time_left, cy - time_g.size().y * 0.5), time_g, t.text_muted);
+
+                        // Interactive scrubbable waveform.
+                        let wave_rect = Rect::from_min_max(
+                            pos2(play_r.right() + 12.0, bar.top() + 12.0),
+                            pos2(time_left - 12.0, bar.bottom() - 12.0),
+                        );
+                        if wave_rect.width() > 24.0 {
+                            let wr = ui.interact(wave_rect, ui.id().with("vm_wave"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
+                            let bar_w = 3.0f32;
+                            let gap = 2.0f32;
+                            let step = bar_w + gap;
+                            let count = ((wave_rect.width() + gap) / step).floor().max(8.0) as usize;
+                            let hover_x = wr.hovered().then(|| wr.hover_pos().map(|p| p.x)).flatten();
+                            for i in 0..count {
+                                let sample = if waveform.is_empty() {
+                                    0.2
+                                } else {
+                                    let idx = (i * waveform.len()) / count;
+                                    waveform[idx.min(waveform.len() - 1)] as f32 / 255.0
+                                };
+                                let h = (4.0 + sample * (wave_rect.height() - 4.0)).round();
+                                let x = wave_rect.left() + i as f32 * step;
+                                let r = Rect::from_center_size(pos2(x + bar_w * 0.5, cy), vec2(bar_w, h));
+                                let bar_frac = (i as f32 + 0.5) / count as f32;
+                                let color = if bar_frac <= frac {
+                                    t.header_primary
+                                } else if hover_x.is_some_and(|hx| x <= hx) {
+                                    t.interactive_hover.gamma_multiply(0.65)
+                                } else {
+                                    t.interactive_muted
+                                };
+                                ui.painter().rect_filled(r, 1.5, color);
+                            }
+                            if wr.clicked() || wr.drag_stopped() {
+                                if let Some(p) = wr.interact_pointer_pos() {
+                                    let f = ((p.x - wave_rect.left()) / wave_rect.width()).clamp(0.0, 1.0);
+                                    action = Action::Seek(f);
+                                }
+                            }
+                        }
+
+                        // Re-record button.
+                        let rerec = ui.interact(aux_r, ui.id().with("vm_rerec"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        if rerec.hovered() {
+                            ui.painter().rect_filled(aux_r, 8.0, t.bg_hover);
+                        }
+                        ui.painter().text(aux_r.center(), Align2::CENTER_CENTER, icon::MIC, icon_font(18.0), if rerec.hovered() { t.interactive_hover } else { t.interactive_normal });
+                        if rerec.on_hover_text("Record again").clicked() {
+                            action = Action::ReRecord;
+                        }
+
+                        // Send button.
+                        let send_b = ui.interact(send_r, ui.id().with("vm_send_prev"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        ui.painter().rect_filled(send_r, 8.0, if send_b.hovered() { brand_hover } else { brand });
+                        let c = send_r.center();
+                        let plane = [c + vec2(-7.0, -7.0), c + vec2(8.0, 0.0), c + vec2(-7.0, 7.0), c + vec2(-4.0, 0.0)];
+                        ui.painter().add(Shape::convex_polygon(vec![plane[0], plane[1], plane[3]], Color32::WHITE, Stroke::NONE));
+                        ui.painter().add(Shape::convex_polygon(vec![plane[3], plane[1], plane[2]], Color32::WHITE, Stroke::NONE));
+                        if send_b.on_hover_text("Send Voice Message").clicked() {
+                            action = Action::SendNow;
+                        }
+
+                        if st.playing {
+                            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                        }
+                    }
+                    None => {}
+                }
+            });
+
+        let composer_frame = resp.response.rect;
+        if let Some(shapes) = super::theme_surface_shapes(ui.ctx(), composer_frame, 8.0, super::surface::PANEL, &t) {
+            ui.painter().set(bg_slot, egui::Shape::Vec(shapes));
+        }
+        self.compose.composer_rect = Some((ch, composer_frame));
+
+        if let Some(err) = rec_err {
+            self.discard_voice_msg();
+            self.toast(err, true);
+            return;
+        }
+        if hit_limit {
+            self.stop_voice_recording_to_preview();
+            self.toast("Voice message reached 5 minute limit.", false);
+            return;
+        }
+        match action {
+            Action::None => {}
+            Action::Discard => self.discard_voice_msg(),
+            Action::StopToPreview => self.stop_voice_recording_to_preview(),
+            Action::ReRecord => self.start_voice_recording(ch),
+            Action::TogglePlay => {
+                if let Some(VoiceMsgDraft::Preview { ogg_opus, .. }) = &self.compose.voice_msg {
+                    if !self.audio.cache.contains_key(VOICE_PREVIEW_URL) {
+                        self.audio.remember(VOICE_PREVIEW_URL.to_string(), ogg_opus.clone());
+                    }
+                }
+                match self.audio.toggle(VOICE_PREVIEW_URL) {
+                    Ok(_) => self.audio_channel = Some(ch),
+                    Err(e) => self.toast(e, true),
+                }
+            }
+            Action::Seek(frac) => {
+                if let Some(VoiceMsgDraft::Preview { ogg_opus, .. }) = &self.compose.voice_msg {
+                    if !self.audio.cache.contains_key(VOICE_PREVIEW_URL) {
+                        self.audio.remember(VOICE_PREVIEW_URL.to_string(), ogg_opus.clone());
+                    }
+                }
+                if self.audio.current.as_ref().is_none_or(|p| p.url != VOICE_PREVIEW_URL) {
+                    if let Err(e) = self.audio.toggle(VOICE_PREVIEW_URL) {
+                        self.toast(e, true);
+                        return;
+                    }
+                }
+                self.audio_channel = Some(ch);
+                self.audio.seek(VOICE_PREVIEW_URL, frac);
+            }
+            Action::SendNow => {
+                if matches!(self.compose.voice_msg, Some(VoiceMsgDraft::Recording { .. })) {
+                    self.stop_voice_recording_to_preview();
+                }
+                if let Some(VoiceMsgDraft::Preview { channel, ogg_opus, duration_secs, waveform_b64, .. }) = self.compose.voice_msg.take() {
+                    self.send_voice_message(channel, ogg_opus, duration_secs, waveform_b64);
+                }
             }
         }
     }

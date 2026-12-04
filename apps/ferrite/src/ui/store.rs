@@ -123,12 +123,17 @@ enum StoreAction {
     Retry(StorePage),
     /// Play a video quest in RustCord.
     Watch(discord::Id),
+    ManageSubscription,
 }
 
 impl RustCord {
     fn apply_store_action(&mut self, action: Option<StoreAction>) {
         match action {
             Some(StoreAction::Open(url)) => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
+            Some(StoreAction::ManageSubscription) => {
+                self.settings_tab = crate::app::SettingsTab::Subscriptions;
+                self.settings_open = true;
+            }
             Some(StoreAction::Enroll(quest, sealed)) => self.backend.send(Command::EnrollQuest { quest, sealed }),
             Some(StoreAction::Watch(id)) => self.watch_quest(id),
             Some(StoreAction::Page(p)) => self.open_store_page(p),
@@ -609,8 +614,8 @@ fn subscription_card(ui: &mut Ui, sub: Option<&Subscription>, w: f32) -> Option<
                 ui.painter().text(pos2(x, rect.top() + 86.0), Align2::LEFT_CENTER, format!("Subscriber since {}", since.format("%B %Y")), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 190));
             }
             let br = Rect::from_min_size(pos2(rect.right() - 24.0 - 190.0, rect.center().y - 20.0), vec2(190.0, 40.0));
-            if button_at(ui, br, egui::Id::new("nitro_manage"), "Manage Subscription", Color32::WHITE, Color32::from_gray(225), Color32::from_rgb(0x53, 0x3a, 0xb5)).on_hover_text("Opens on discord.com").clicked() {
-                action = Some(StoreAction::Open("https://discord.com/settings/subscriptions".into()));
+            if button_at(ui, br, egui::Id::new("nitro_manage"), "Manage Subscription", Color32::WHITE, Color32::from_gray(225), Color32::from_rgb(0x53, 0x3a, 0xb5)).clicked() {
+                action = Some(StoreAction::ManageSubscription);
             }
         }
         None => {

@@ -137,6 +137,33 @@ pub struct ComposeTools {
     pub emoji_sent: usize,
     /// Stickers sent from RustCord, newest first (None until read from disk).
     pub recent_stickers: Option<Vec<Id>>,
+    /// Active voice message recording or preview inside the composer.
+    pub voice_msg: Option<VoiceMsgDraft>,
+}
+
+pub const VOICE_PREVIEW_URL: &str = "local://voice-msg-preview";
+
+/// Voice message recording / preview state inside the composer.
+pub enum VoiceMsgDraft {
+    Recording {
+        channel: Id,
+        recorder: voice::VoiceRecorder,
+    },
+    Preview {
+        channel: Id,
+        ogg_opus: std::sync::Arc<[u8]>,
+        duration_secs: f64,
+        waveform: Vec<u8>,
+        waveform_b64: String,
+    },
+}
+
+impl VoiceMsgDraft {
+    pub fn channel(&self) -> Id {
+        match self {
+            Self::Recording { channel, .. } | Self::Preview { channel, .. } => *channel,
+        }
+    }
 }
 
 /// An "@word" being typed in a message box: where it is (in characters,
@@ -389,9 +416,6 @@ pub struct LocalPrefs {
     pub theme_color: Option<String>,
     /// Underline misspelled words in the message box (Discord's "Spellcheck").
     pub spellcheck: bool,
-    /// Tell the RustCord registry you use RustCord (the RustCord badge on
-    /// your profile, as other RustCord users see it).
-    pub share_rustcord: bool,
     /// The emoji picker's skin tone: 0 none, 1 light … 5 dark.
     pub skin_tone: u8,
     // ---- Notifications ----
@@ -515,8 +539,6 @@ impl Default for LocalPrefs {
     fn default() -> Self {
         Self { zoom: 1.0, reduced_motion: false, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, theme_color: None,
             spellcheck: true,
-            // Off until switched on: it contacts RustCord's own server.
-            share_rustcord: false,
             skin_tone: 0,
             desktop_notifications: true,
             unread_badge: true,

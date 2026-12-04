@@ -15,6 +15,7 @@ use serde_json::json;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ChannelAct {
     MarkRead,
+    ToggleFavorite,
     Invite,
     CopyLink,
     OpenChat,
@@ -35,6 +36,7 @@ impl RustCord {
     pub fn open_channel_menu(&mut self, channel: Id, at: Pos2) {
         self.server_menu = None;
         self.guild_menu = None;
+        self.folder_menu = None;
         self.channel_menu = Some((channel, at, self.ctx.cumulative_pass_nr()));
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
     }
@@ -65,14 +67,20 @@ impl RustCord {
     /// notification settings. None once the channel is gone.
     fn channel_menu_rows(&self, ch: Id) -> Option<Vec<Row<ChannelAct>>> {
         let c = self.store.channels.get(&ch)?;
-        c.guild_id?;
+        let unread = self.store.channel_has_unread(ch);
+        let is_fav = self.store.is_favorite(ch);
+        let mut rows = Vec::new();
+        rows.push(Row::Item { glyph: None, label: "Mark As Read".into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread });
+        rows.push(Row::Sep);
+        rows.push(item(Some(icon::STAR), if is_fav { "Remove from Favourites" } else { "Add to Favourites" }, ChannelAct::ToggleFavorite));
+        if c.guild_id.is_none() {
+            rows.push(Row::Sep);
+            rows.push(item(Some(icon::ID), "Copy Channel ID", ChannelAct::CopyId));
+            return Some(rows);
+        }
         let voice = channel_kind::is_voice(c.kind);
         let perms = self.store.channel_perms(c).unwrap_or(0);
         let has = |p: u64| perms & p != 0;
-        let unread = self.store.channel_has_unread(ch);
-        let mut rows = Vec::new();
-
-        rows.push(Row::Item { glyph: None, label: "Mark As Read".into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread });
         rows.push(Row::Sep);
         if has(permissions::CREATE_INSTANT_INVITE) {
             rows.push(item(None, if voice { "Invite to Voice" } else { "Invite to Channel" }, ChannelAct::Invite));
@@ -132,6 +140,7 @@ impl RustCord {
         let (guild, parent, kind) = (c.guild_id, c.parent_id, c.kind);
         match act {
             ChannelAct::MarkRead => self.mark_channel_read(ch),
+            ChannelAct::ToggleFavorite => self.toggle_favorite_channel(ch),
             ChannelAct::Invite => self.open_invite(ch),
             ChannelAct::CopyLink => {
                 let g = guild.map_or_else(|| "@me".to_string(), |g| g.to_string());

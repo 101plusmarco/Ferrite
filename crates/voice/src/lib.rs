@@ -81,8 +81,8 @@ use tokio::sync::{oneshot, watch};
 use transport::{Controls, Credentials, Status};
 use zeroize::Zeroizing;
 
-pub use audio::call_input_level_db;
-pub use ogg_opus::{decode_ogg_opus, decode_ogg_opus_max};
+pub use audio::{RecordedVoice, VoiceRecorder, call_input_level_db};
+pub use ogg_opus::{compute_waveform, decode_ogg_opus, decode_ogg_opus_max, encode_ogg_opus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,

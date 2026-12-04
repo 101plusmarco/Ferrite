@@ -369,6 +369,8 @@ pub struct RustCord {
     pub moderation: crate::ui::moderation::ModState,
     /// The server icon's right-click menu: server, where, frame it opened.
     pub guild_menu: Option<(Id, egui::Pos2, u64)>,
+    /// A server folder's right-click menu: folder id, where, frame it opened.
+    pub folder_menu: Option<(u64, egui::Pos2, u64)>,
     /// A server channel's right-click menu: (channel, where, frame opened).
     pub channel_menu: Option<(Id, egui::Pos2, u64)>,
     /// A dialog opened from a server menu (Notification Settings, Privacy…).
@@ -485,16 +487,6 @@ pub struct RustCord {
     /// Search results panel state.
     pub search: Option<SearchState>,
     pub profiles: HashMap<(Id, Option<Id>), Result<discord::model::UserProfile, String>>,
-    /// What the RustCord registry said about people (the RustCord badge):
-    /// (joined, last seen) for RustCord users, its clock then, and when.
-    pub registry: HashMap<Id, (Option<(u64, u64)>, u64, Instant)>,
-    /// Users whose badge was wanted while drawing, and when each was last asked about.
-    pub registry_wanted: std::cell::RefCell<Vec<Id>>,
-    pub registry_asked: HashMap<Id, Instant>,
-    /// The account the registry loop runs for.
-    pub registry_for: Option<Id>,
-    /// What the registry loop was last started with: (sharing, Invisible).
-    pub registry_sent: (bool, bool),
     /// Listen Along: (whose Spotify, the track we last started).
     pub listen_along: Option<(Id, String)>,
     /// Go Live: your stream, the one you watch, the screen picker.
@@ -699,6 +691,7 @@ impl RustCord {
             server_menu: None,
             moderation: Default::default(),
             guild_menu: None,
+            folder_menu: None,
             channel_menu: None,
             guild_dialog: None,
             server_dialog: None,
@@ -730,11 +723,6 @@ impl RustCord {
             rpc_sent: None,
             spotify_at: None,
             spotify_fresh: false,
-            registry: HashMap::new(),
-            registry_wanted: Default::default(),
-            registry_asked: HashMap::new(),
-            registry_for: None,
-            registry_sent: (false, false),
             request_previews: HashMap::new(),
             add_friend_input: String::new(),
             badges_view: None,
@@ -1061,6 +1049,9 @@ impl RustCord {
         self.sticker_popout = None;
         self.tag_picker = None;
         self.server_menu = None;
+        self.guild_menu = None;
+        self.folder_menu = None;
+        self.channel_menu = None;
         self.server_dialog = None;
         self.add_server = None;
         self.open_when_joined = None;
@@ -1177,10 +1168,6 @@ impl RustCord {
 
     fn reset_session(&mut self) {
         self.store = Store::default();
-        self.registry.clear();
-        self.registry_asked.clear();
-        self.registry_wanted.borrow_mut().clear();
-        self.registry_for = None;
         // Linked accounts and playlists belong to the account that just left.
         self.api_results.remove("us:connections");
         self.api_results.remove("spotify:playlists");
@@ -1616,12 +1603,6 @@ impl RustCord {
                 }
                 self.sync_rpc_presence();
             }
-            Event::Registry(answer) => {
-                let at = Instant::now();
-                for (user, row) in answer.users {
-                    self.registry.insert(user, (row, answer.now, at));
-                }
-            }
             Event::CachedReady(v) => {
                 // Only while nothing live has arrived yet: the real READY
                 // replaces all of this (and marks loaded messages stale).
@@ -1684,7 +1665,6 @@ impl RustCord {
                     self.backend.send(crate::backend::Command::RpcUser(user));
                 }
                 self.api_get_once("us:settings", "/users/@me/settings");
-                self.start_registry(false);
                 self.rpc_sent = None;
                 // (A new session starts with a bare presence: Spotify is told again.)
                 self.spotify_fresh = true;
@@ -1819,7 +1799,19 @@ impl RustCord {
                     c.last_message_id = Some(msg.id);
                 }
                 self.store.typing_stop(channel, author);
-                self.store.insert_message(msg);
+                let is_echo = msg.nonce_string().is_some_and(|nonce| {
+                    self.store.messages.get(&channel).is_some_and(|cm| {
+                        cm.list.iter().any(|x| x.meta.pending && x.nonce_string().as_deref() == Some(nonce.as_str()))
+                    })
+                });
+                let inserted = self.store.insert_message(msg);
+                if inserted && !is_echo && self.current_channel == Some(channel) && !self.friends_open {
+                    let scrolled_up = self.ctx.data(|d| d.get_temp::<bool>(egui::Id::new(("chat_scrolled_up", channel.0)))).unwrap_or(false);
+                    let animating = self.ctx.data(|d| d.get_temp::<crate::ui::chat::SmoothBottom>(egui::Id::new(("smooth_bottom", channel.0)))).is_some();
+                    if !scrolled_up || animating {
+                        self.smooth_scroll_to_bottom(channel);
+                    }
+                }
                 if Some(author) == self.store.me_id() {
                     // Our own messages never make a channel unread.
                     self.store.mark_read(channel);
@@ -2542,75 +2534,35 @@ impl RustCord {
 
     /// The other person in the open 1:1 DM (not group DMs).
     pub fn dm_recipient(&self) -> Option<discord::model::User> {
-        if self.friends_open || self.current_guild.is_some() {
+        if self.friends_open || self.current_guild.is_some_and(|g| g != FAVORITES) {
             return None;
         }
         let c = self.store.channels.get(&self.current_channel?)?;
         (c.kind == discord::model::channel_kind::DM).then(|| c.recipients.first().cloned()).flatten()
     }
 
-    // ---- RustCord registry (the RustCord badge) ---------------------------------
-
-    /// Start the registry loop for the logged-in account (once per account;
-    /// `restart` after the "Show that I use RustCord" setting changed).
-    pub fn start_registry(&mut self, restart: bool) {
-        let Some(me) = self.store.me_id() else { return };
-        if !restart && self.registry_for == Some(me) {
-            return;
+    /// Mute a server channel or add/remove it from Discord Favourites (field 15 of settings-proto/1).
+    pub fn toggle_favorite_channel(&mut self, ch: Id) {
+        if let Some(pos) = self.store.favorites.channels.iter().position(|f| !f.category && f.id == ch) {
+            self.store.favorites.channels.remove(pos);
+            self.toast("Removed from Favourites.", false);
+        } else {
+            let next_pos = self.store.favorites.channels.iter().map(|f| f.position + 1).max().unwrap_or(0);
+            self.store.favorites.channels.push(discord::settings_proto::Favorite {
+                id: ch,
+                nickname: None,
+                category: false,
+                position: next_pos,
+                parent_id: None,
+                collapsed: false,
+            });
+            if self.store.favorites.guild_visible == Some(false) {
+                self.store.favorites.guild_visible = Some(true);
+            }
+            self.toast("Added to Favourites.", false);
         }
-        self.registry_for = Some(me);
-        let (share, invisible) = (self.prefs.share_rustcord, self.store.my_status == "invisible");
-        // Off, the registry is contacted only once: when you switch it off
-        // (to take your badge down), never at start-up.
-        let switched_off = restart && self.registry_sent.0 && !share;
-        self.registry_sent = (share, invisible);
-        if share || switched_off {
-            self.backend.send(Command::Registry { me, share, invisible });
-        }
-    }
-
-    /// Going Invisible (or coming back) restarts the registry loop: while
-    /// Invisible it says nothing, so the badge doesn't show you online.
-    pub fn registry_tick(&mut self) {
-        if self.registry_for.is_some() && self.registry_sent != (self.prefs.share_rustcord, self.store.my_status == "invisible") {
-            self.start_registry(true);
-        }
-    }
-
-    /// Whether `user` is a RustCord user: since when, and whether they're on
-    /// it right now (they said hello within the last few minutes). The first
-    /// time (and when the answer has gone stale) the registry is asked, and
-    /// the badge shows once it answers.
-    pub fn rustcord_member(&self, user: Id) -> Option<crate::registry::Membership> {
-        let known = self.registry.get(&user);
-        if !known.is_some_and(|(_, _, at)| at.elapsed() < crate::registry::ANSWER_FRESH_FOR) {
-            self.registry_wanted.borrow_mut().push(user);
-        }
-        let (row, then, at) = known?;
-        let (joined, seen) = (*row)?;
-        // The service's clock, carried forward by how long ago it answered.
-        let now = then + at.elapsed().as_secs();
-        Some(crate::registry::Membership { joined, online: now.saturating_sub(seen) <= crate::registry::ONLINE_FOR_SECS })
-    }
-
-    /// Ask the registry about the users whose badge was wanted this frame
-    /// (each at most once a minute, answered or not).
-    pub fn fetch_wanted_registry(&mut self) {
-        let mut wanted: Vec<Id> = std::mem::take(&mut *self.registry_wanted.borrow_mut());
-        // With "Show that I use RustCord" off, RustCord doesn't contact the
-        // registry at all: no lookups either (they'd tell it whose profiles you open).
-        if wanted.is_empty() || self.registry_for.is_none() || !self.prefs.share_rustcord || !(self.demo || crate::registry::url().is_some()) {
-            return;
-        }
-        wanted.sort_unstable();
-        wanted.dedup();
-        wanted.retain(|u| !self.registry_asked.get(u).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60)));
-        if wanted.is_empty() {
-            return;
-        }
-        let now = Instant::now();
-        self.registry_asked.extend(wanted.iter().map(|u| (*u, now)));
-        self.backend.send(Command::RegistryLookup(wanted));
+        let patch = self.account_proto.set_favorites(&self.store.favorites);
+        self.api("us:proto", reqwest::Method::PATCH, "/users/@me/settings-proto/1", Some(serde_json::json!({ "settings": patch })));
     }
 
     /// Fetch a profile once (again only if the last try failed and it's been asked for anew).
@@ -2851,17 +2803,47 @@ impl RustCord {
         self.backend.send(Command::FetchMessagesAround { channel, around: msg });
     }
 
+    /// Smoothly scroll a channel to its live bottom after sending a message
+    /// (works both when already at the bottom and when scrolled up).
+    pub fn smooth_scroll_to_bottom(&mut self, channel: Id) {
+        if self.store.messages.get(&channel).is_some_and(|cm| cm.viewing_history) {
+            self.jump_to_present(channel);
+            return;
+        }
+        if self.pending_jump.is_some_and(|(c, _, _)| c == channel) {
+            self.pending_jump = None;
+        }
+        self.scroll_marks.borrow_mut().remove(&channel);
+        if self.scroll_restore.get().is_some_and(|r| r.0 == channel) {
+            self.scroll_restore.set(None);
+        }
+        let reduced = crate::ui::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed);
+        self.ctx.data_mut(|d| {
+            d.remove::<(Id, f64, bool)>(egui::Id::new(("jump_to", channel.0)));
+            if reduced {
+                d.remove::<crate::ui::chat::SmoothBottom>(egui::Id::new(("smooth_bottom", channel.0)));
+                d.insert_temp(egui::Id::new(("scroll_bottom", channel.0)), true);
+            } else {
+                d.remove::<bool>(egui::Id::new(("scroll_bottom", channel.0)));
+                d.insert_temp(egui::Id::new(("smooth_bottom", channel.0)), crate::ui::chat::SmoothBottom::armed());
+            }
+        });
+        self.ctx.request_repaint();
+    }
+
     /// Return to the live bottom of `channel` (reloading latest messages if
     /// viewing a detached historical slice) and mark it read.
     pub fn jump_to_present(&mut self, channel: Id) {
-        self.pending_jump = None;
-        self.scroll_marks.borrow_mut().remove(&channel);
-        self.scroll_restore.set(None);
-        self.ctx.data_mut(|d| {
-            d.remove::<(Id, f64, bool)>(egui::Id::new(("jump_to", channel.0)));
-            d.insert_temp(egui::Id::new(("scroll_bottom", channel.0)), true);
-        });
-        if self.store.messages.get(&channel).is_some_and(|cm| cm.viewing_history) {
+        let detached = self.store.messages.get(&channel).is_some_and(|cm| cm.viewing_history);
+        if detached {
+            self.pending_jump = None;
+            self.scroll_marks.borrow_mut().remove(&channel);
+            self.scroll_restore.set(None);
+            self.ctx.data_mut(|d| {
+                d.remove::<(Id, f64, bool)>(egui::Id::new(("jump_to", channel.0)));
+                d.remove::<crate::ui::chat::SmoothBottom>(egui::Id::new(("smooth_bottom", channel.0)));
+                d.insert_temp(egui::Id::new(("scroll_bottom", channel.0)), true);
+            });
             if let Some(cm) = self.store.messages.get_mut(&channel) {
                 cm.list.clear();
                 cm.loaded = false;
@@ -2874,6 +2856,8 @@ impl RustCord {
                 d.remove::<(f32, std::sync::Arc<HashMap<Id, f32>>)>(egui::Id::new(("message_heights", channel.0)));
             });
             self.backend.send(Command::FetchMessages { channel, before: None });
+        } else {
+            self.smooth_scroll_to_bottom(channel);
         }
         self.mark_channel_read(channel);
         self.ctx.request_repaint();
@@ -2978,7 +2962,7 @@ impl RustCord {
             .remove(&channel)
             .unwrap_or_default()
             .into_iter()
-            .map(|u| discord::model::Upload { filename: u.name, data: u.data })
+            .map(|u| discord::model::Upload { filename: u.name, data: u.data, duration_secs: None, waveform: None })
             .collect();
         if out.content.trim().is_empty() && out.uploads.is_empty() {
             return;
@@ -3003,9 +2987,140 @@ impl RustCord {
             ..Default::default()
         };
         self.store.insert_message(local);
+        self.smooth_scroll_to_bottom(channel);
         self.last_typing_sent = None;
         // (Counts towards Frequently Used, as Discord counts emoji you send.)
         self.track_emoji(crate::ui::emoji_frecency::keys_in_text(&out.content), false);
+        self.backend.send(Command::Send(out));
+    }
+
+    pub fn start_voice_recording(&mut self, channel: Id) {
+        if self.audio.current.as_ref().is_some_and(|p| p.url == crate::features::VOICE_PREVIEW_URL) {
+            self.audio.stop();
+            self.audio_channel = None;
+        }
+        self.compose.voice_msg = None;
+        // Make sure the voice crate has our latest saved voice preferences applied.
+        self.voice_ui.apply();
+        match voice::VoiceRecorder::start() {
+            Ok(recorder) => {
+                self.compose.voice_msg = Some(crate::features::VoiceMsgDraft::Recording { channel, recorder });
+                self.ctx.request_repaint();
+            }
+            Err(err) => {
+                self.toast(err, true);
+            }
+        }
+    }
+
+    pub fn stop_voice_recording_to_preview(&mut self) {
+        let Some(crate::features::VoiceMsgDraft::Recording { channel, recorder }) = self.compose.voice_msg.take() else {
+            return;
+        };
+        match recorder.finish() {
+            Ok(rec) => {
+                use base64::Engine;
+                let ogg_opus: std::sync::Arc<[u8]> = rec.ogg_opus.into();
+                let waveform_b64 = base64::engine::general_purpose::STANDARD.encode(&rec.waveform);
+                self.audio.remember(crate::features::VOICE_PREVIEW_URL.to_string(), ogg_opus.clone());
+                self.compose.voice_msg = Some(crate::features::VoiceMsgDraft::Preview {
+                    channel,
+                    ogg_opus,
+                    duration_secs: rec.duration_secs,
+                    waveform: rec.waveform,
+                    waveform_b64,
+                });
+                self.ctx.request_repaint();
+            }
+            Err(err) => {
+                self.toast(err, true);
+            }
+        }
+    }
+
+    pub fn discard_voice_msg(&mut self) {
+        if self.audio.current.as_ref().is_some_and(|p| p.url == crate::features::VOICE_PREVIEW_URL) {
+            self.audio.stop();
+            self.audio_channel = None;
+        }
+        self.audio.cache.remove(crate::features::VOICE_PREVIEW_URL);
+        self.compose.voice_msg = None;
+    }
+
+    pub fn send_voice_message(
+        &mut self,
+        channel: Id,
+        ogg_opus: std::sync::Arc<[u8]>,
+        duration_secs: f64,
+        waveform_b64: String,
+    ) {
+        let Some(me) = self.store.me.clone() else { return };
+        if self.new_since.is_some_and(|n| n.channel == channel) {
+            self.new_since = None;
+        }
+        self.discard_voice_msg();
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xFFF;
+        let nonce = Id(Id::from_timestamp_ms(now_ms()).0 | n);
+        let guild_id = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        let reply = self.reply.take().filter(|r| r.channel == channel);
+        let mut out = OutgoingMessage {
+            channel_id: channel,
+            content: String::new(),
+            nonce: nonce.to_string(),
+            flags: 1 << 13, // IS_VOICE_MESSAGE
+            message_reference: reply
+                .as_ref()
+                .map(|r| MessageReference { kind: 0, message_id: r.msg, channel_id: channel, guild_id }),
+            allowed_mentions: reply.as_ref().filter(|r| !r.mention).map(|_| AllowedMentions {
+                parse: vec!["users".into(), "roles".into(), "everyone".into()],
+                replied_user: false,
+            }),
+            uploads: vec![discord::model::Upload {
+                filename: "voice-message.ogg".into(),
+                data: discord::model::UploadData::Memory(ogg_opus.clone()),
+                duration_secs: Some(duration_secs),
+                waveform: Some(waveform_b64.clone()),
+            }],
+            ..Default::default()
+        };
+        if !self.rencord.before_send(&mut out) {
+            self.toast("A Ferrite plugin blocked this voice message.", false);
+            return;
+        }
+        let local_url = format!("local://voice-msg/{nonce}");
+        self.audio.remember(local_url.clone(), ogg_opus.clone());
+        let referenced = reply
+            .as_ref()
+            .and_then(|r| self.store.message(channel, r.msg).cloned())
+            .map(Box::new);
+        let local = Message {
+            id: nonce,
+            channel_id: channel,
+            guild_id,
+            author: me,
+            content: String::new(),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            nonce: Some(Value::String(out.nonce.clone())),
+            kind: if referenced.is_some() { 19 } else { 0 },
+            referenced_message: referenced,
+            attachments: vec![discord::model::Attachment {
+                id: nonce,
+                filename: "voice-message.ogg".into(),
+                size: ogg_opus.len() as u64,
+                url: local_url.clone(),
+                proxy_url: local_url,
+                content_type: Some("audio/ogg".into()),
+                duration_secs: Some(duration_secs),
+                waveform: Some(waveform_b64),
+                ..Default::default()
+            }],
+            meta: LocalMeta { pending: true, uploading: 1, ..Default::default() },
+            ..Default::default()
+        };
+        self.store.insert_message(local);
+        self.smooth_scroll_to_bottom(channel);
+        self.last_typing_sent = None;
         self.backend.send(Command::Send(out));
     }
 
@@ -3797,6 +3912,11 @@ impl RustCord {
             self.audio.stop();
             self.audio_channel = None;
         }
+        if let Some(crate::features::VoiceMsgDraft::Recording { channel, .. }) = &self.compose.voice_msg {
+            if Some(*channel) != self.current_channel || self.friends_open {
+                self.stop_voice_recording_to_preview();
+            }
+        }
         if self.video_player.is_some() && self.video_channel != self.current_channel {
             self.video_player = None;
         }
@@ -4012,7 +4132,6 @@ impl eframe::App for RustCord {
         self.spotify_tick();
         self.spotify_panel_tick(ctx);
         self.spam_warnings_tick();
-        self.registry_tick();
         self.calls_tick();
         self.streams_tick();
         // An AutoMod alert's "Remove Restrictions" finished.

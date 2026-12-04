@@ -632,7 +632,7 @@ impl Http {
             let resp = self
                 .plain
                 .put(url)
-                .header("Content-Type", "application/octet-stream")
+                .header("Content-Type", if u.waveform.is_some() { "audio/ogg" } else { "application/octet-stream" })
                 .header("Content-Length", size.to_string())
                 .body(body)
                 .timeout(Duration::from_secs(1800))
@@ -650,7 +650,14 @@ impl Http {
             if !resp.status().is_success() {
                 return Err(anyhow!("uploading {} failed ({})", u.filename, resp.status().as_u16()));
             }
-            attachments.push(json!({ "id": i.to_string(), "filename": u.filename, "uploaded_filename": stored }));
+            let mut att = json!({ "id": i.to_string(), "filename": u.filename, "uploaded_filename": stored });
+            if let Some(secs) = u.duration_secs {
+                att["duration_secs"] = json!(secs);
+            }
+            if let Some(wave) = &u.waveform {
+                att["waveform"] = json!(wave);
+            }
+            attachments.push(att);
         }
         payload["attachments"] = Value::Array(attachments);
         Ok(serde_json::from_value(self.request(Method::POST, path, Some(payload)).await?)?)

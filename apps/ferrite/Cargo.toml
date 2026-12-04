@@ -43,7 +43,7 @@ serde = "1"
 serde_json = "1"
 # Lottie stickers drawn into frames (src/lottie.rs); already in the build through resvg.
 tiny-skia = "0.11"
-# RustCord user registry keys (hashed Discord IDs, see src/registry.rs).
+# Release installer checksum verification (src/updater.rs).
 sha2 = "0.10"
 # Authenticated encryption for on-disk local caches (see src/cache.rs),
 # already in the workspace via crates/voice.

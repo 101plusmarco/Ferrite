@@ -7,7 +7,6 @@ use discord::Http;
 use eframe::egui;
 use std::collections::VecDeque;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
-use tokio::task::JoinHandle;
 
 /// What the Spotify controller asks for.
 #[derive(Clone, Debug)]
@@ -161,12 +160,6 @@ pub enum Command {
     /// The Spotify controller (Settings → Experimental): what's playing, your
     /// playlists, or something to do. Answered as `Event::Spotify*`.
     Spotify(SpotifyRequest),
-    /// (Re)start the RustCord registry loop for this account: say hello and
-    /// keep saying it (`share` off: ask to be hidden instead; `invisible`:
-    /// say nothing, so you don't show as on RustCord right now).
-    Registry { me: Id, share: bool, invisible: bool },
-    /// Ask the registry whether these users are on RustCord (profiles being drawn).
-    RegistryLookup(Vec<Id>),
     /// Op 8 by name: members whose username / nickname starts with `query`.
     SearchMembers { guild: Id, query: String },
     /// Go Live, op 18: ask to stream in this call.
@@ -257,8 +250,6 @@ pub enum Event {
     CachedReady(serde_json::Value),
     /// A game set or cleared its Rich Presence (local RPC).
     Rpc(crate::rpc::RpcEvent),
-    /// Whether some users are on RustCord, as of now (the RustCord badge).
-    Registry(crate::registry::Answer),
 }
 
 /// Your last presence (status + custom status) on disk, so the next launch
@@ -726,7 +717,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut em = base.clone();
     let mut http = Http::new(None);
     let mut gateway: Option<UnboundedSender<GatewayCommand>> = None;
-    let mut registry: Option<JoinHandle<()>> = None;
     // The voice call, and where we are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
@@ -791,9 +781,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::Login { session, account, token } => {
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);
-                }
-                if let Some(h) = registry.take() {
-                    h.abort();
                 }
                 em = base.for_session(session);
                 presence_cache::set_account(account);
@@ -1409,19 +1396,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 });
             }
-            Command::Registry { me, share, invisible } => {
-                if let Some(h) = registry.take() {
-                    h.abort();
-                }
-                // Invisible: no hello (it would say you're online), and no bye
-                // either (that would take your badge away).
-                if !(share && invisible) {
-                    registry = Some(tokio::spawn(crate::registry::run(em.clone(), me, share)));
-                }
-            }
-            Command::RegistryLookup(users) => {
-                tokio::spawn(crate::registry::ask(em.clone(), users));
-            }
             Command::Api { tag, method, path, body } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
@@ -1592,9 +1566,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 presence_cache::set_account(None);
                 tokio::spawn(end_session(std::mem::replace(&mut http, Http::new(None)), done));
-                if let Some(h) = registry.take() {
-                    h.abort();
-                }
             }
             Command::EndSession { token, done } => {
                 tokio::spawn(end_session(Http::new(Some(token)), done));

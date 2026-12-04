@@ -1190,6 +1190,236 @@ impl Playback {
     }
 }
 
+/// Cap a single voice message recording at 5 minutes (48 kHz mono).
+const MAX_VOICE_MSG_SAMPLES: usize = 300 * 48_000;
+
+/// Finished voice message recording ready for preview and upload.
+#[derive(Clone)]
+pub struct RecordedVoice {
+    pub ogg_opus: Vec<u8>,
+    pub duration_secs: f64,
+    pub waveform: Vec<u8>,
+}
+
+#[derive(Default)]
+struct RecorderState {
+    pcm: Vec<f32>,
+    live_bars: Vec<u8>,
+    full: bool,
+    error: Option<&'static str>,
+}
+
+/// Standalone microphone recorder for voice messages. Uses the exact same input
+/// device, volume, AGC and voice isolation settings as calls. Dropping it stops
+/// capture and closes the microphone immediately.
+pub struct VoiceRecorder {
+    stop: Arc<AtomicBool>,
+    state: Arc<std::sync::Mutex<RecorderState>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl VoiceRecorder {
+    pub fn start() -> Result<Self, &'static str> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(std::sync::Mutex::new(RecorderState::default()));
+        let (init_tx, init_rx) = mpsc::sync_channel::<Result<(), &'static str>>(1);
+
+        let worker_stop = stop.clone();
+        let worker_state = state.clone();
+        let handle = std::thread::Builder::new()
+            .name("ferrite-voice-rec".into())
+            .spawn(move || {
+                recorder_worker(&worker_stop, &worker_state, init_tx);
+            })
+            .map_err(|_| "Could not start voice recorder")?;
+
+        match init_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                stop,
+                state,
+                handle: Some(handle),
+            }),
+            Ok(Err(err)) => {
+                stop.store(true, Ordering::Release);
+                let _ = handle.join();
+                Err(err)
+            }
+            Err(_) => {
+                stop.store(true, Ordering::Release);
+                let _ = handle.join();
+                Err("Could not open microphone")
+            }
+        }
+    }
+
+    pub fn duration_secs(&self) -> f64 {
+        let s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.pcm.len() as f64 / 48_000.0
+    }
+
+    pub fn live_bars(&self) -> Vec<u8> {
+        let s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.live_bars.clone()
+    }
+
+    pub fn is_full(&self) -> bool {
+        let s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.full
+    }
+
+    pub fn error(&self) -> Option<&'static str> {
+        let s = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        s.error
+    }
+
+    /// Stop recording, close the microphone, and encode the recorded audio to Ogg Opus.
+    pub fn finish(mut self) -> Result<RecordedVoice, &'static str> {
+        self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            h.thread().unpark();
+            let _ = h.join();
+        }
+        let pcm = {
+            let mut s = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut s.pcm)
+        };
+        if pcm.len() < 48_000 / 10 {
+            return Err("Recording is too short");
+        }
+        let duration_secs = ((pcm.len() as f64 / 48_000.0) * 100.0).round() / 100.0;
+        let waveform = crate::ogg_opus::compute_waveform(&pcm);
+        let ogg_opus = crate::ogg_opus::encode_ogg_opus(&pcm)?;
+        Ok(RecordedVoice {
+            ogg_opus,
+            duration_secs,
+            waveform,
+        })
+    }
+}
+
+impl Drop for VoiceRecorder {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            h.thread().unpark();
+            // Detach if dropped from UI thread during cancel so we never stall a frame;
+            // the worker exits within 5 ms and drops the cpal stream.
+            drop(h);
+        }
+    }
+}
+
+fn recorder_worker(
+    stop: &Arc<AtomicBool>,
+    state: &Arc<std::sync::Mutex<RecorderState>>,
+    init_tx: mpsc::SyncSender<Result<(), &'static str>>,
+) {
+    let gate = Arc::new(Gate::default());
+    gate.ready.store(true, Ordering::Release);
+    let revision = gate.revision.load(Ordering::Acquire);
+    gate.acknowledge(revision);
+
+    let host = cpal::default_host();
+    let (mut input_wanted, _) = crate::settings::wanted_devices();
+    let mut devices = crate::settings::device_revision();
+    let (mut stream, mut input_read, _) =
+        match open_input_stream(&host, &mut input_wanted, &gate, revision) {
+            Ok((s, r, id)) => {
+                let _ = init_tx.send(Ok(()));
+                (Some(s), r, id)
+            }
+            Err(err) => {
+                let _ = init_tx.send(Err(err));
+                return;
+            }
+        };
+
+    let mut processing = crate::settings::Processing::default();
+    let mut bar_accum = 0.0f32;
+    let mut bar_frames = 0u8;
+
+    while !stop.load(Ordering::Acquire) {
+        let chosen = crate::settings::device_revision();
+        if chosen != devices {
+            devices = chosen;
+            let (wanted, _) = crate::settings::wanted_devices();
+            if wanted != input_wanted {
+                input_wanted = wanted;
+                stream = None;
+                match open_input_stream(&host, &mut input_wanted, &gate, revision) {
+                    Ok((s, r, _)) => {
+                        stream = Some(s);
+                        input_read = r;
+                    }
+                    Err(err) => {
+                        let mut s = state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        s.error = Some(err);
+                        break;
+                    }
+                }
+            }
+        }
+        if gate.input_failed_revision.load(Ordering::Acquire) == revision {
+            let mut s = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            s.error = Some("Microphone disconnected");
+            break;
+        }
+        while let Ok(mut frame) = input_read.pop() {
+            processing.apply_recording(&mut frame);
+            let energy: f32 = frame.iter().map(|v| v * v).sum();
+            let rms = (energy / frame.len() as f32).sqrt();
+            bar_accum = bar_accum.max(rms);
+            bar_frames += 1;
+
+            let mut s = state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if s.pcm.len() + frame.len() > MAX_VOICE_MSG_SAMPLES {
+                let rem = MAX_VOICE_MSG_SAMPLES.saturating_sub(s.pcm.len());
+                s.pcm.extend_from_slice(&frame[..rem]);
+                s.full = true;
+                drop(s);
+                stop.store(true, Ordering::Release);
+                break;
+            }
+            s.pcm.extend_from_slice(&frame);
+            if bar_frames >= 4 {
+                // Map RMS cleanly to 0..=255 for the live scrolling waveform.
+                let level = ((bar_accum * 4.2).powf(0.75).clamp(0.0, 1.0) * 255.0).round() as u8;
+                s.live_bars.push(level);
+                if s.live_bars.len() > 160 {
+                    let excess = s.live_bars.len() - 160;
+                    s.live_bars.drain(..excess);
+                }
+                bar_accum = 0.0;
+                bar_frames = 0;
+            }
+        }
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
+    gate.stopped.store(true, Ordering::Release);
+    drop(stream);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

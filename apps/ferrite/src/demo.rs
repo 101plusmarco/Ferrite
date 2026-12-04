@@ -807,8 +807,6 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
     let state = Arc::new(DemoState::default());
     let client = reqwest::Client::new();
     let mut started = false;
-    // "Show that I use RustCord", as the pretend registry last heard it.
-    let mut registry_share = true;
 
     while let Some(cmd) = rx.recv().await {
         match cmd {
@@ -905,14 +903,25 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                                 .with_guessed_format()
                                 .ok()
                                 .and_then(|r| r.into_dimensions().ok());
-                            json!({
+                            let ct = if u.waveform.is_some() { Some("audio/ogg") } else { dims.map(|_| "image/png") };
+                            let mut att = json!({
                                 "id": i.to_string(), "filename": u.filename, "size": bytes.len(),
                                 "url": uri, "proxy_url": uri,
-                                "content_type": dims.map(|_| "image/png"),
+                                "content_type": ct,
                                 "width": dims.map(|d| d.0), "height": dims.map(|d| d.1),
-                            })
+                            });
+                            if let Some(secs) = u.duration_secs {
+                                att["duration_secs"] = json!(secs);
+                            }
+                            if let Some(wave) = &u.waveform {
+                                att["waveform"] = json!(wave);
+                            }
+                            att
                         })
                         .collect();
+                    if out.flags != 0 {
+                        v["flags"] = json!(out.flags);
+                    }
                     v["attachments"] = Value::Array(attachments);
                     state.remember(&v);
                     dispatch(&em, "MESSAGE_CREATE", v);
@@ -1145,23 +1154,6 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     ["Compile Time Chill", "https://open.spotify.com/playlist/demo2"],
                 ])),
             }),
-            // The RustCord badge: you (since four months ago, on it now) and
-            // Ferris (a year, not on it right now). With the setting off you
-            // drop out of the list, like the real service does.
-            Command::Registry { me, share, .. } => {
-                registry_share = share;
-                let now = now_ms() / 1000;
-                em.emit(Event::Registry(crate::registry::Answer { now, users: vec![(me, share.then_some((now - 122 * 86_400, now)))] }));
-            }
-            Command::RegistryLookup(users) => {
-                let now = now_ms() / 1000;
-                let row = |id: Id| match id.0 {
-                    ME if registry_share => Some((now - 122 * 86_400, now)),
-                    FERRIS => Some((now - 365 * 86_400, now - 3 * 86_400)),
-                    _ => None,
-                };
-                em.emit(Event::Registry(crate::registry::Answer { now, users: users.into_iter().map(|id| (id, row(id))).collect() }));
-            }
             Command::SpotifyPlay { .. } => em.emit(Event::Error("Listen Along needs a real account (this is the demo).".into())),
             Command::SendFriendRequest(name) => em.emit(Event::FriendRequest(Ok(name))),
             Command::FetchGuildProfile(guild) => {

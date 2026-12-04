@@ -871,6 +871,53 @@ impl RawSettings {
         }
         decode_wire(&wire).map(|s| s.folders).unwrap_or_default()
     }
+
+    /// Encode `favs` into field 15 (Favorites) and return the base64 patch for
+    /// `PATCH /users/@me/settings-proto/1` (`{"settings": …}`).
+    pub fn set_favorites(&mut self, favs: &Favorites) -> String {
+        let mut body = Vec::new();
+        for fav in &favs.channels {
+            let mut val = Vec::new();
+            if let Some(nick) = fav.nickname.as_deref().filter(|s| !s.trim().is_empty()) {
+                message(1, nick.as_bytes(), &mut val);
+            }
+            write_varint(2 << 3, &mut val);
+            write_varint(if fav.category { 2 } else { 1 }, &mut val);
+            if fav.position != 0 {
+                write_varint(3 << 3, &mut val);
+                write_varint(u64::from(fav.position), &mut val);
+            }
+            if let Some(parent) = fav.parent_id.filter(|p| p.0 != 0) {
+                write_varint((4 << 3) | 1, &mut val);
+                val.extend_from_slice(&parent.0.to_le_bytes());
+            }
+            if fav.collapsed {
+                write_varint(6 << 3, &mut val);
+                write_varint(1, &mut val);
+            }
+            let mut entry = Vec::new();
+            write_varint((1 << 3) | 1, &mut entry);
+            entry.extend_from_slice(&fav.id.0.to_le_bytes());
+            message(2, &val, &mut entry);
+            message(1, &entry, &mut body);
+        }
+        if favs.muted {
+            write_varint(2 << 3, &mut body);
+            write_varint(1, &mut body);
+        }
+        if let Some(vis) = favs.guild_visible {
+            let mut w = Vec::new();
+            if vis {
+                w.push(1 << 3);
+                w.push(1);
+            }
+            message(3, &w, &mut body);
+        }
+        let mut patch = Vec::new();
+        message(15, &body, &mut patch);
+        self.sections.insert(15, body);
+        STANDARD.encode(patch)
+    }
 }
 
 /// Where [`RawSettings::move_guild`] puts a server.
@@ -1719,5 +1766,22 @@ mod frecency_tests {
         // Once, today: 1000 × (0.2 × 1/10 + 0.8 × 100/1000) = 100.
         let once = Uses { total: 1, recent: vec![now] };
         assert_eq!(once.reaction_frecency(now, 10), 100.0);
+    }
+
+    #[test]
+    fn favorites_patch_round_trips() {
+        let mut raw = RawSettings::default();
+        let favs = Favorites {
+            channels: vec![
+                Favorite { id: Id(100), nickname: None, category: false, position: 0, parent_id: None, collapsed: false },
+                Favorite { id: Id(200), nickname: Some("Pinned".into()), category: true, position: 1, parent_id: None, collapsed: true },
+                Favorite { id: Id(300), nickname: Some("general".into()), category: false, position: 2, parent_id: Some(Id(200)), collapsed: false },
+            ],
+            muted: true,
+            guild_visible: Some(true),
+        };
+        let patch = raw.set_favorites(&favs);
+        let decoded = decode(&patch).expect("decodes");
+        assert_eq!(decoded.favorites, favs);
     }
 }

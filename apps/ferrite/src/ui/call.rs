@@ -15,7 +15,7 @@ const MIC_OFF: &str = "\u{F781}";
 const SPEAKER_OFF: &str = "\u{E74F}";
 const ADD_PERSON: &str = "\u{E8FA}";
 /// Tiles never get wider than this (one person shouldn't fill a 4K screen).
-const MAX_TILE_W: f32 = 880.0;
+const MAX_TILE_W: f32 = 740.0;
 /// Below this the grid scrolls instead of shrinking further.
 const MIN_TILE_W: f32 = 200.0;
 const TILE_GAP: f32 = 12.0;
@@ -238,7 +238,7 @@ impl RustCord {
             }
         }
 
-        let bar_h: f32 = if in_call { 88.0 } else { 0.0 };
+        let bar_h: f32 = if in_call { 78.0 } else { 0.0 };
         // The voice channel's text chat, on the right.
         let chat_w = if self.golive_ui.chat_open { (full.width() * 0.34).clamp(300.0, 420.0) } else { 0.0 };
         let main_right = full.right() - chat_w;
@@ -465,11 +465,13 @@ impl RustCord {
         self.voice_ui.menu_drawn = ui.ctx().cumulative_pass_nr();
         let muted = self.self_mute || self.self_deaf;
         let cy = bar.center().y;
-        let (btn, gap, pad) = (40.0, 8.0, 4.0);
-        let group1_w = btn + 1.0 + 20.0 + pad * 2.0;
+        let (btn, gap, pad) = (38.0, 6.0, 4.0);
+        let nub_w = 18.0;
+        let pill_h = btn + pad * 2.0;
+        let group1_w = btn + 1.0 + nub_w + pad * 2.0;
         let group2_w = btn * 4.0 + gap * 3.0 + pad * 2.0;
-        let hang_w = 66.0;
-        let total = group1_w + 12.0 + group2_w + 12.0 + hang_w;
+        let hang_w = 58.0;
+        let total = group1_w + 10.0 + group2_w + 10.0 + hang_w;
         let mut x = bar.center().x - total / 2.0;
         let group_bg = Color32::from_black_alpha(150);
         let group = |ui: &mut Ui, r: Rect| {
@@ -477,10 +479,10 @@ impl RustCord {
             ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0_f32, overlay(0.16)));
         };
         // Mic and its options chevron.
-        let g1 = Rect::from_min_size(pos2(x, cy - 25.0), vec2(group1_w, 50.0));
+        let g1 = Rect::from_min_size(pos2(x, cy - pill_h / 2.0), vec2(group1_w, pill_h));
         group(ui, g1);
-        let mic = Rect::from_min_size(pos2(g1.left() + pad, cy - 20.0), vec2(btn, btn));
-        let nub = Rect::from_min_size(pos2(mic.right() + 1.0, cy - 20.0), vec2(20.0, btn));
+        let mic = Rect::from_min_size(pos2(g1.left() + pad, cy - btn / 2.0), vec2(btn, btn));
+        let nub = Rect::from_min_size(pos2(mic.right() + 1.0, cy - btn / 2.0), vec2(nub_w, btn));
         let mr = ui.interact(mic, egui::Id::new("call_mic"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let nr = ui.interact(nub, egui::Id::new("call_mic_more"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let open = self.voice_menu_open(VoiceMenuKind::CallMic);
@@ -493,7 +495,7 @@ impl RustCord {
         ui.painter().rect_filled(mic, left_half(8.0), fill(mr.hovered()));
         ui.painter().rect_filled(nub, right_half(8.0), fill(nr.hovered() || open));
         let color = if muted { MUTED_RED } else { Color32::WHITE };
-        ui.painter().text(mic.center(), Align2::CENTER_CENTER, if muted { MIC_OFF } else { icon::MIC }, icon_font(20.0), color);
+        ui.painter().text(mic.center(), Align2::CENTER_CENTER, if muted { MIC_OFF } else { icon::MIC }, icon_font(18.5), color);
         ui.painter().text(nub.center(), Align2::CENTER_CENTER, chevron(open), icon_font(10.0), color);
         if mr.on_hover_text(if muted { "Unmute" } else { "Mute" }).clicked() {
             self.toggle_self_mute();
@@ -504,12 +506,12 @@ impl RustCord {
         if nr.clicked() {
             self.toggle_voice_menu(VoiceMenuKind::CallMic, group_rect);
         }
-        x = g1.right() + 12.0;
+        x = g1.right() + 10.0;
 
         // Share screen, soundboard, more.
-        let g2 = Rect::from_min_size(pos2(x, cy - 25.0), vec2(group2_w, 50.0));
+        let g2 = Rect::from_min_size(pos2(x, cy - pill_h / 2.0), vec2(group2_w, pill_h));
         group(ui, g2);
-        let slot = |i: usize| Rect::from_min_size(pos2(g2.left() + pad + i as f32 * (btn + gap), cy - 20.0), vec2(btn, btn));
+        let slot = |i: usize| Rect::from_min_size(pos2(g2.left() + pad + i as f32 * (btn + gap), cy - btn / 2.0), vec2(btn, btn));
         // Camera.
         let cam_on = self.camera.on.is_some();
         let connected = self.voice.as_ref().is_some_and(|v| v.connected);
@@ -553,10 +555,10 @@ impl RustCord {
         if mo.clicked() {
             self.toggle_voice_menu(VoiceMenuKind::CallMore, more);
         }
-        x = g2.right() + 12.0;
+        x = g2.right() + 10.0;
 
         // Hang up (or, while watching a stream, stop watching).
-        let end = Rect::from_min_size(pos2(x, cy - 25.0), vec2(hang_w, 50.0));
+        let end = Rect::from_min_size(pos2(x, cy - pill_h / 2.0), vec2(hang_w, pill_h));
         let red = Color32::from_rgb(210, 45, 57);
         let watching = self.watching.is_some();
         if watching {
@@ -635,7 +637,7 @@ impl RustCord {
 fn square_button(ui: &mut Ui, rect: Rect, id: egui::Id, fill: Color32, hover: Color32, glyph: &str, color: Color32, tip: &str) -> egui::Response {
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     ui.painter().rect_filled(rect, 8.0, if resp.hovered() { hover } else { fill });
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(20.0), color);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(18.5), color);
     resp.on_hover_text(tip)
 }
 
@@ -659,7 +661,7 @@ fn paint_tile(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile) -> egui::Response
     } else {
         ui.ctx().animate_bool_with_time(egui::Id::new(("call_speaking", tile.id.0)), tile.speaking, 0.16)
     };
-    let size = (rect.width().min(rect.height() * 1.6) * 0.22).clamp(40.0, 112.0).min(rect.height() * 0.5);
+    let size = (rect.width().min(rect.height() * 1.6) * 0.32).clamp(56.0, 152.0).min(rect.height() * 0.62);
     let av = Rect::from_center_size(rect.center() - vec2(0.0, rect.height() * 0.03), vec2(size, size));
     if s > 0.0 {
         p.circle_filled(av.center(), size / 2.0 + 4.0 + 6.0 * s, VOICE_GREEN.gamma_multiply(0.16 * s));
@@ -695,14 +697,14 @@ fn paint_tile(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile) -> egui::Response
     let font = FontId::proportional(13.0);
     let mark = if tile.deafened { Some(crate::style::icon::DEAFENED) } else if tile.muted { Some(MIC_OFF) } else { None };
     let name_w = p.layout_no_wrap(tile.name.clone(), font.clone(), Color32::WHITE).size().x;
-    let pill_w = (name_w + 20.0 + if mark.is_some() { 20.0 } else { 0.0 }).min(rect.width() - 20.0);
-    let pill = Rect::from_min_size(pos2(rect.left() + 10.0, rect.bottom() - 34.0), vec2(pill_w, 24.0));
+    let pill_w = (name_w + 22.0 + if mark.is_some() { 24.0 } else { 0.0 }).min(rect.width() - 20.0);
+    let pill = Rect::from_min_size(pos2(rect.left() + 10.0, rect.bottom() - 36.0), vec2(pill_w, 26.0));
     p.rect_filled(pill, 8.0, Color32::from_black_alpha(150));
     let mut x = pill.left() + 10.0;
     if let Some(glyph) = mark {
         let c = if tile.server { t.danger } else { Color32::from_rgb(0xff, 0x6b, 0x6e) };
-        p.text(pos2(x + 7.0, pill.center().y), Align2::CENTER_CENTER, glyph, icon_font(13.0), c);
-        x += 20.0;
+        p.text(pos2(x + 8.0, pill.center().y), Align2::CENTER_CENTER, glyph, icon_font(16.0), c);
+        x += 23.0;
     }
     let clip = ui.painter_at(pill.shrink2(vec2(6.0, 0.0)));
     paint_text_emoji(ui, &clip, pos2(x, pill.center().y), &tile.name, font, Color32::WHITE);
@@ -773,12 +775,13 @@ impl RustCord {
                 people.push((user.id, Some(user)));
             }
         }
-        let bar_h = 76.0;
+        let bar_h = 66.0;
         let stage = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - bar_h));
-        let size = (stage.height() * 0.5).clamp(48.0, 80.0);
-        let gap = 32.0;
+        let size = (stage.height() * 0.68).clamp(68.0, 100.0).min((stage.height() - 26.0).max(56.0));
+        let gap = 28.0;
         let row_w = people.len() as f32 * size + people.len().saturating_sub(1) as f32 * gap;
         let mut x = stage.center().x - row_w / 2.0;
+        let av_cy = stage.center().y - 8.0;
         let p = ui.painter_at(area);
         let mut open: Option<(User, egui::Pos2)> = None;
         for (id, user) in &people {
@@ -789,7 +792,7 @@ impl RustCord {
             } else {
                 Presence::Absent
             };
-            let av = Rect::from_min_size(pos2(x, stage.center().y - size / 2.0), vec2(size, size));
+            let av = Rect::from_min_size(pos2(x, av_cy - size / 2.0), vec2(size, size));
             x += size + gap;
             let name = user.as_ref().map_or("?", |u| u.display_name()).to_string();
             if presence == Presence::Ringing {
@@ -814,10 +817,14 @@ impl RustCord {
                 let flags = self.store.voice_flags.get(id).copied().unwrap_or_default();
                 let (muted, deafened) = if Some(*id) == me { (self.self_mute || self.self_deaf, self.self_deaf) } else { (flags.muted, flags.deafened) };
                 if muted || deafened {
-                    let badge = pos2(av.right() - 8.0, av.bottom() - 8.0);
-                    p.circle_filled(badge, 12.0, Color32::BLACK);
-                    p.circle_filled(badge, 10.0, Color32::from_rgb(0x2b, 0x2d, 0x31));
-                    p.text(badge, Align2::CENTER_CENTER, if deafened { crate::style::icon::DEAFENED } else { MIC_OFF }, icon_font(11.0), Color32::from_rgb(0xf2, 0x3f, 0x43));
+                    let r = size * 0.5;
+                    let badge = av.center() + vec2(r * 0.70, r * 0.70);
+                    let outer = (size * 0.22).clamp(17.0, 22.0);
+                    let inner = outer - 3.0;
+                    p.circle_filled(badge, outer, Color32::BLACK);
+                    p.circle_filled(badge, inner, Color32::from_rgb(0x2b, 0x2d, 0x31));
+                    let glyph_sz = (inner * 1.15).clamp(16.0, 22.0);
+                    p.text(badge, Align2::CENTER_CENTER, if deafened { crate::style::icon::DEAFENED } else { MIC_OFF }, icon_font(glyph_sz), Color32::from_rgb(0xf2, 0x3f, 0x43));
                 }
             }
             let resp = ui.interact(av, egui::Id::new(("dm_call_person", id.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -843,7 +850,7 @@ impl RustCord {
             None
         };
         if let Some(status) = status {
-            p.text(pos2(stage.center().x, stage.center().y + size / 2.0 + 22.0), Align2::CENTER_CENTER, status, FontId::proportional(13.0), rgba(255, 255, 255, 170));
+            p.text(pos2(stage.center().x, av_cy + size / 2.0 + 16.0), Align2::CENTER_CENTER, status, FontId::proportional(13.0), rgba(255, 255, 255, 170));
         }
         let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - bar_h), area.max);
         if in_call {

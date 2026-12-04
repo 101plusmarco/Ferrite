@@ -448,6 +448,7 @@ impl RustCord {
         let mut add_server = false;
         // A server icon right-clicked: Discord's server context menu.
         let mut guild_menu_at: Option<(Id, egui::Pos2)> = None;
+        let mut folder_menu_at: Option<(u64, egui::Pos2)> = None;
         // Dragging a server to move it: each icon's place, for the drop.
         let mut drops: Vec<(Rect, RailDrop)> = Vec::new();
         // Each folder's rows and what it looks like there (its tile, or the open
@@ -505,27 +506,7 @@ impl RustCord {
                 if rail_tip(home, &t, "Direct Messages").clicked() {
                     clicked = Some(None);
                 }
-                // DMs with unread mentions, newest first, each with its count.
-                for id in self.store.dm_list().into_iter().filter(|c| self.store.mentions(*c) > 0) {
-                    let Some(c) = self.store.channels.get(&id) else { continue };
-                    let name = self.store.label(c);
-                    let r = server_icon(
-                        ui,
-                        &t,
-                        IconArgs {
-                            selected: false,
-                            unread: false,
-                            mentions: self.store.mentions(id),
-                            url: c.recipients.first().map(|u| u.avatar_or_default(96)),
-                            label: &acronym(&name),
-                            voice: false,
-                        },
-                    );
-                    if rail_tip(r, &t, &name).clicked() {
-                        open_dm = Some(id);
-                    }
-                }
-                // Favourites server (your favourited channels), right under Home.
+                // Favourites star button: right under Home, above active DM calls and all servers.
                 if self.store.has_favorites_server() {
                     let favs: Vec<Id> = self.store.favorite_channels().iter().filter(|f| !f.category).map(|f| f.id).collect();
                     let fav = server_icon(
@@ -542,6 +523,37 @@ impl RustCord {
                     );
                     if rail_tip(fav, &t, "Favourites").clicked() {
                         clicked = Some(Some(crate::app::FAVORITES));
+                    }
+                }
+                // Active DM call (if you're in one), then DMs with unread mentions.
+                let active_dm_call = self.voice.as_ref().filter(|v| v.guild.is_none()).map(|v| v.channel);
+                let mut rail_dms: Vec<Id> = Vec::new();
+                if let Some(dm_id) = active_dm_call {
+                    rail_dms.push(dm_id);
+                }
+                for id in self.store.dm_list().into_iter().filter(|c| self.store.mentions(*c) > 0) {
+                    if !rail_dms.contains(&id) {
+                        rail_dms.push(id);
+                    }
+                }
+                for id in rail_dms {
+                    let Some(c) = self.store.channels.get(&id) else { continue };
+                    let name = self.store.label(c);
+                    let in_this_call = active_dm_call == Some(id);
+                    let r = server_icon(
+                        ui,
+                        &t,
+                        IconArgs {
+                            selected: self.current_guild.is_none() && self.current_channel == Some(id) && !self.friends_open,
+                            unread: false,
+                            mentions: self.store.mentions(id),
+                            url: c.recipients.first().map(|u| u.avatar_or_default(96)),
+                            label: &acronym(&name),
+                            voice: in_this_call,
+                        },
+                    );
+                    if rail_tip(r, &t, &name).clicked() {
+                        open_dm = Some(id);
                     }
                 }
                 // Separator: a 32 px hairline, then 9 px to the first server.
@@ -615,6 +627,9 @@ impl RustCord {
                         if r.clicked() {
                             toggle_folder = Some(fid);
                         }
+                        if r.secondary_clicked() {
+                            folder_menu_at = Some((fid, r.interact_pointer_pos().unwrap_or(r.rect.right_top())));
+                        }
                         for g in ids {
                             let (url, gname) = icon_for(&self.store, *g);
                             let r = server_icon(
@@ -665,6 +680,9 @@ impl RustCord {
                         let r = if dragging { r } else { rail_tip(r, &t, &fname) };
                         if r.clicked() {
                             toggle_folder = Some(fid);
+                        }
+                        if r.secondary_clicked() {
+                            folder_menu_at = Some((fid, r.interact_pointer_pos().unwrap_or(r.rect.right_top())));
                         }
                     }
                 }
@@ -726,6 +744,9 @@ impl RustCord {
         }
         if let Some((g, at)) = guild_menu_at {
             self.open_guild_menu(g, at);
+        }
+        if let Some((f, at)) = folder_menu_at {
+            self.open_folder_menu(f, at);
         }
         if let Some(dm) = open_dm {
             self.select_guild(None);
@@ -1071,56 +1092,93 @@ impl RustCord {
         self.events_popup_ui(&ui.ctx().clone());
     }
 
-    /// The Favourites server: favourited channels from any server, loose ones
-    /// first, then your own Favourites categories.
+    /// The Favourites server: flat list of favourited channels and DMs.
     fn favorites_list(&mut self, ui: &mut Ui, t: &Theme) {
         let favs: Vec<discord::settings_proto::Favorite> = self.store.favorite_channels().into_iter().cloned().collect();
-        let mut select = None;
-        let mut toggle = None;
-        let row = |this: &Self, ui: &mut Ui, f: &discord::settings_proto::Favorite, select: &mut Option<Id>| {
-            let Some(c) = this.store.channels.get(&f.id) else { return };
-            let name = f.nickname.clone().unwrap_or_else(|| this.store.label(c));
-            let glyph = super::channel_icon(c.kind);
-            let selected = this.current_channel == Some(f.id);
-            let unread = this.store.is_unread(f.id);
-            let muted = this.store.muted_channels.contains(&f.id);
-            let guild = c.guild_id.and_then(|g| this.store.guilds.get(&g)).map(|g| g.guild.name.clone()).unwrap_or_default();
-            if channel_row(ui, t, selected, unread, muted, this.store.mentions(f.id), glyph, &name, 0).on_hover_text(guild).clicked() {
-                *select = Some(f.id);
-            }
-        };
-        for f in favs.iter().filter(|f| !f.category && f.parent_id.is_none()) {
-            row(self, ui, f, &mut select);
+        if favs.is_empty() {
+            ui.add_space(24.0);
+            egui::Frame::none().inner_margin(Margin::symmetric(16.0, 0.0)).show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new(icon::STAR).font(icon_font(28.0)).color(t.text_muted));
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("No Favourites yet").font(crate::style::medium(14.5)).color(t.header_primary));
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(egui::RichText::new("Right-click any channel or DM, or click the star in its header, to pin it here.").size(12.5).color(t.text_muted)).wrap());
+                });
+            });
+            return;
         }
-        for cat in favs.iter().filter(|f| f.category) {
-            ui.add_space(14.0);
-            let collapsed = self.collapsed.contains(&cat.id) || cat.collapsed && !self.collapsed.contains(&Id(!cat.id.0));
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
-            let c = if resp.hovered() { t.interactive_hover } else { t.text_muted };
-            let painter = ui.painter_at(r);
-            let font = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
-            let name = cat.nickname.clone().unwrap_or_else(|| "Favourites".into());
-            let text = super::paint_text_emoji(ui, &painter, pos2(r.left() + 16.0, r.center().y), &name, font, c);
-            painter.text(pos2(text.right() + 10.0, r.center().y), Align2::CENTER_CENTER, if collapsed { icon::CHEVRON } else { icon::CHEVRON_DOWN }, icon_font(8.0), c);
-            if resp.clicked() {
-                toggle = Some((cat.id, collapsed));
-            }
-            if !collapsed {
-                for f in favs.iter().filter(|f| !f.category && f.parent_id == Some(cat.id)) {
-                    row(self, ui, f, &mut select);
+        let mut select = None;
+        let mut menu_at: Option<(Id, egui::Pos2)> = None;
+        for f in &favs {
+            let Some(c) = self.store.channels.get(&f.id) else { continue };
+            let name = f.nickname.clone().unwrap_or_else(|| self.store.label(c));
+            let selected = self.current_channel == Some(f.id);
+            let unread = self.store.is_unread(f.id);
+            let muted = self.store.muted_channels.contains(&f.id);
+            let mentions = self.store.mentions(f.id);
+            if c.guild_id.is_none() {
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(36.0)), Sense::click());
+                let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
+                let hovered = resp.hovered();
+                if selected || hovered {
+                    ui.painter().rect_filled(inner, 8.0, if selected { t.bg_selected } else { t.bg_hover });
+                }
+                if unread && !selected && !muted {
+                    ui.painter().rect_filled(Rect::from_center_size(pos2(rect.left() + 2.0, rect.center().y), vec2(4.0, 8.0)), 2.0, t.header_primary);
+                }
+                let av = Rect::from_center_size(pos2(inner.left() + 18.0, inner.center().y), vec2(24.0, 24.0));
+                let other = c.recipients.first().filter(|_| c.kind == channel_kind::DM);
+                let group_icon = c
+                    .icon
+                    .as_ref()
+                    .filter(|_| other.is_none())
+                    .map(|h| format!("https://cdn.discordapp.com/channel-icons/{}/{h}.png?size=64", f.id.0));
+                paint_avatar(ui, av, other.map(|u| u.avatar_or_default(48)).or(group_icon), &name);
+                if let Some(u) = other {
+                    let ring = if selected { t.bg_selected } else if hovered { t.bg_hover } else { t.bg_secondary };
+                    paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 3.5, self.store.dot_status(u.id), ring);
+                }
+                let text_col = if selected || (unread && !muted) {
+                    t.header_primary
+                } else if hovered {
+                    t.interactive_hover
+                } else {
+                    t.channel_default
+                };
+                let right_pad = if mentions > 0 { 30.0 } else { 8.0 };
+                let clip = ui.painter_at(Rect::from_min_max(pos2(av.right() + 8.0, inner.top()), pos2(inner.right() - right_pad, inner.bottom())));
+                super::paint_text_emoji(ui, &clip, pos2(av.right() + 8.0, inner.center().y), &name, crate::style::medium(15.0), text_col);
+                if mentions > 0 {
+                    let badge_txt = if mentions > 99 { "99+".into() } else { mentions.to_string() };
+                    let g = ui.painter().layout_no_wrap(badge_txt, FontId::new(11.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+                    let bw = (g.size().x + 8.0).max(16.0);
+                    let br = Rect::from_center_size(pos2(inner.right() - 8.0 - bw * 0.5, inner.center().y), vec2(bw, 16.0));
+                    ui.painter().rect_filled(br, 8.0, BADGE_RED);
+                    ui.painter().galley(br.center() - g.size() * 0.5, g, Color32::WHITE);
+                }
+                let tip = if c.kind == channel_kind::GROUP_DM { "Group DM" } else { "Direct Message" };
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+                if resp.clicked() {
+                    select = Some(f.id);
+                }
+                if resp.secondary_clicked() {
+                    menu_at = Some((f.id, resp.interact_pointer_pos().unwrap_or(resp.rect.center())));
+                }
+            } else {
+                let glyph = super::channel_icon(c.kind);
+                let guild = c.guild_id.and_then(|g| self.store.guilds.get(&g)).map(|g| g.guild.name.clone()).unwrap_or_default();
+                let resp = channel_row(ui, t, selected, unread, muted, mentions, glyph, &name, 0).on_hover_text(guild);
+                if resp.clicked() {
+                    select = Some(f.id);
+                }
+                if resp.secondary_clicked() {
+                    menu_at = Some((f.id, resp.interact_pointer_pos().unwrap_or(resp.rect.center())));
                 }
             }
         }
-        // Collapsed state: the saved flag, overridden locally (Id(!id) = "opened here").
-        if let Some((id, was_collapsed)) = toggle {
-            if was_collapsed {
-                self.collapsed.remove(&id);
-                self.collapsed.insert(Id(!id.0));
-            } else {
-                self.collapsed.insert(id);
-                self.collapsed.remove(&Id(!id.0));
-            }
-            self.nav_dirty.set(Some(std::time::Instant::now()));
+        if let Some((id, pos)) = menu_at {
+            self.open_channel_menu(id, pos);
         }
         if let Some(id) = select {
             self.select_channel(Some(id));
@@ -1755,7 +1813,9 @@ impl RustCord {
                         row(ui, None, "Mark Unread", last_msg.is_some(), 6);
                     }
                     super::ctx_separator(ui, t);
+                    let is_fav = self.store.is_favorite(id);
                     row(ui, Some(icon::PIN), if is_pinned { "Unpin" } else { "Pin" }, true, 1);
+                    row(ui, Some(icon::STAR), if is_fav { "Remove from Favourites" } else { "Add to Favourites" }, true, 8);
                     super::ctx_separator(ui, t);
                     if person.is_some() {
                         row(ui, None, "Profile", true, 2);
@@ -1806,6 +1866,7 @@ impl RustCord {
                 }
                 Some(4) => close_dm = Some((id, self.current_channel == Some(id) && !self.friends_open)),
                 Some(5) => ui.ctx().copy_text(id.to_string()),
+                Some(8) => self.toggle_favorite_channel(id),
                 _ => {}
             }
         }
@@ -1873,7 +1934,7 @@ impl RustCord {
         let cy = row.center().y;
         // Discord's geometry: 12 px in from the border on both sides; the
         // buttons are 32 + 1 + 16, 8, 32 + 1 + 16, 8, 32 wide.
-        let buttons_left = row.right() - 13.0 - 146.0;
+        let buttons_left = row.right() - 10.0 - 126.0;
         let area = Rect::from_min_max(pos2(row.left() + 8.0, cy - 23.5), pos2(buttons_left - 8.0, cy + 23.5));
         let resp = ui.interact(area, ui.id().with("panel_account"), Sense::click());
         let palette = me.as_ref().and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
@@ -1950,14 +2011,14 @@ impl RustCord {
             (0, icon::MIC, self.self_mute || self.self_deaf, if self.self_mute || self.self_deaf { "Unmute" } else { "Mute" }, VoiceMenuKind::Input, "Input Options"),
             (1, icon::HEADPHONES, self.self_deaf, if self.self_deaf { "Undeafen" } else { "Deafen" }, VoiceMenuKind::Output, "Output Options"),
         ] {
-            let r = Rect::from_min_size(pos2(buttons_left + which as f32 * 57.0, cy - 16.0), vec2(49.0, 32.0));
-            let main = Rect::from_min_size(r.min, vec2(32.0, 32.0));
-            let nub = Rect::from_min_max(pos2(r.left() + 33.0, r.top()), r.max);
+            let r = Rect::from_min_size(pos2(buttons_left + which as f32 * 47.0, cy - 16.0), vec2(43.0, 32.0));
+            let main = Rect::from_min_size(r.min, vec2(28.0, 32.0));
+            let nub = Rect::from_min_max(pos2(r.left() + 29.0, r.top()), r.max);
             let open = self.voice_menu_open(kind);
             let mr = ui.interact(main, ui.id().with(("panel_toggle", which)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let nr = ui.interact(nub, ui.id().with(("panel_more", which)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect_filled(main, left_half(8.0), fill(on, mr.hovered()));
-            ui.painter().rect_filled(nub, right_half(8.0), fill(on, nr.hovered() || open));
+            ui.painter().rect_filled(main, left_half(6.0), fill(on, mr.hovered()));
+            ui.painter().rect_filled(nub, right_half(6.0), fill(on, nr.hovered() || open));
             let c = if on { MUTED_RED } else { icon_c(mr.hovered()) };
             // Discord's slashed mic / headset while muted / deafened.
             let glyph = match (which, on) {
@@ -1965,10 +2026,10 @@ impl RustCord {
                 (_, true) => icon::DEAFENED,
                 _ => glyph,
             };
-            super::paint_icon(ui.painter(), Rect::from_center_size(main.center(), vec2(20.0, 20.0)), glyph, c);
+            super::paint_icon(ui.painter(), Rect::from_center_size(main.center(), vec2(18.0, 18.0)), glyph, c);
             // The chevrons stay Discord's grey (red while muted).
             let cc = if on { MUTED_RED } else if nr.hovered() || open { t.header_primary } else { t.interactive_normal };
-            ui.painter().text(nub.center(), Align2::CENTER_CENTER, chevron(open), icon_font(12.0), cc);
+            ui.painter().text(nub.center(), Align2::CENTER_CENTER, chevron(open), icon_font(10.0), cc);
             if mr.on_hover_text(tip).clicked() {
                 if which == 0 {
                     toggle_mute = true;
@@ -1982,10 +2043,10 @@ impl RustCord {
                 menu_toggle = Some((kind, r));
             }
         }
-        let g = Rect::from_min_size(pos2(row.right() - 13.0 - 32.0, cy - 16.0), vec2(32.0, 32.0));
+        let g = Rect::from_min_size(pos2(row.right() - 10.0 - 32.0, cy - 16.0), vec2(32.0, 32.0));
         let b = ui.interact(g, ui.id().with("panel_settings"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.painter().rect_filled(g, 8.0, fill(false, b.hovered()));
-        super::paint_icon(ui.painter(), Rect::from_center_size(g.center(), vec2(20.0, 20.0)), icon::SETTINGS, icon_c(b.hovered()));
+        ui.painter().rect_filled(g, 6.0, fill(false, b.hovered()));
+        super::paint_icon(ui.painter(), Rect::from_center_size(g.center(), vec2(18.0, 18.0)), icon::SETTINGS, icon_c(b.hovered()));
         let open_settings = b.on_hover_text("User Settings").clicked();
         if let Some((kind, anchor)) = menu_toggle {
             self.toggle_voice_menu(kind, anchor);

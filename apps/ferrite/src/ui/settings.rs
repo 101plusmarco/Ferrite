@@ -7,7 +7,7 @@
 //! `GET/PATCH /users/@me/settings` (so they match the official apps), or, for
 //! the ones only Discord's newer store has, `settings-proto/1` (`set_proto`);
 //! the per-device ones (zoom, notifications, sounds, Streamer Mode,
-//! accessibility…) are saved locally in `prefs.json`.
+//! accessibilityâ€¦) are saved locally in `prefs.json`.
 
 use super::{paint_avatar, toggle_switch};
 use crate::app::{RustCord, SettingsTab};
@@ -16,7 +16,6 @@ use eframe::egui::{
     self, pos2, vec2, Align, Align2, Button, CollapsingHeader, Color32, ComboBox, FontId, Frame, Grid, Key, Layout, Margin, Order, Rect, RichText,
     ScrollArea, Sense, Slider, Stroke, TextEdit, Ui,
 };
-use discord::model::Id;
 use discord::settings_proto::Leaf;
 use rencord::{SettingDef, SettingKind, SettingValue};
 use serde_json::{json, Value};
@@ -30,33 +29,33 @@ const LOCALES: &[(&str, &str)] = &[
     ("de", "Deutsch"),
     ("en-GB", "English, UK"),
     ("en-US", "English, USA"),
-    ("es-ES", "Español"),
-    ("es-419", "Español, LATAM"),
-    ("fr", "Français"),
+    ("es-ES", "EspaÃ±ol"),
+    ("es-419", "EspaÃ±ol, LATAM"),
+    ("fr", "FranÃ§ais"),
     ("hr", "Hrvatski"),
     ("it", "Italiano"),
-    ("lt", "Lietuviškai"),
+    ("lt", "LietuviÅ¡kai"),
     ("hu", "Magyar"),
     ("nl", "Nederlands"),
     ("no", "Norsk"),
     ("pl", "Polski"),
-    ("pt-BR", "Português do Brasil"),
-    ("ro", "Română"),
+    ("pt-BR", "PortuguÃªs do Brasil"),
+    ("ro", "RomÃ¢nÄƒ"),
     ("fi", "Suomi"),
     ("sv-SE", "Svenska"),
-    ("vi", "Tiếng Việt"),
-    ("tr", "Türkçe"),
-    ("cs", "Čeština"),
-    ("el", "Ελληνικά"),
-    ("bg", "български"),
-    ("ru", "Русский"),
-    ("uk", "Українська"),
-    ("hi", "हिन्दी"),
-    ("th", "ไทย"),
-    ("zh-CN", "中文"),
-    ("ja", "日本語"),
-    ("zh-TW", "繁體中文"),
-    ("ko", "한국어"),
+    ("vi", "Tiáº¿ng Viá»‡t"),
+    ("tr", "TÃ¼rkÃ§e"),
+    ("cs", "ÄŒeÅ¡tina"),
+    ("el", "Î•Î»Î»Î·Î½Î¹ÎºÎ¬"),
+    ("bg", "Ð±ÑŠÐ»Ð³Ð°Ñ€ÑÐºÐ¸"),
+    ("ru", "Ð ÑƒÑÑÐºÐ¸Ð¹"),
+    ("uk", "Ð£ÐºÑ€Ð°Ñ—Ð½ÑÑŒÐºÐ°"),
+    ("hi", "à¤¹à¤¿à¤¨à¥à¤¦à¥€"),
+    ("th", "à¹„à¸—à¸¢"),
+    ("zh-CN", "ä¸­æ–‡"),
+    ("ja", "æ—¥æœ¬èªž"),
+    ("zh-TW", "ç¹é«”ä¸­æ–‡"),
+    ("ko", "í•œêµ­ì–´"),
 ];
 
 fn value_text(v: &SettingValue) -> String {
@@ -185,7 +184,7 @@ pub(super) fn heading(ui: &mut Ui, t: &Theme, text: &str) {
 }
 
 /// A group label inside a section (Discord: 16 px semibold, e.g. "Default Themes").
-fn subheading(ui: &mut Ui, t: &Theme, text: &str) {
+pub(super) fn subheading(ui: &mut Ui, t: &Theme, text: &str) {
     ui.add_space(8.0);
     ui.label(RichText::new(text).font(strong(16.0)).color(t.header_primary));
     ui.add_space(8.0);
@@ -328,6 +327,46 @@ fn soon(ui: &mut Ui, t: &Theme, title: &str, desc: &str) {
     locked_row(ui, t, title, desc, Locked::Soon);
 }
 
+/// Discord's solid danger button (e.g. "Disable Account").
+pub(super) fn danger_solid_button(ui: &mut Ui, label: &str) -> egui::Response {
+    let normal = Color32::from_rgb(0xda, 0x37, 0x3c);
+    let hovered = Color32::from_rgb(0xb8, 0x2d, 0x32);
+    let g = ui.painter().layout_no_wrap(label.into(), crate::style::medium(14.0), Color32::WHITE);
+    let (rect, resp) = ui.allocate_exact_size(vec2((g.size().x + 32.0).max(110.0), 36.0), Sense::click());
+    ui.painter().rect_filled(rect, 8.0, if resp.hovered() { hovered } else { normal });
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Discord's outlined danger button (e.g. "Delete Account").
+pub(super) fn danger_outline_button(ui: &mut Ui, label: &str) -> egui::Response {
+    let edge = Color32::from_rgb(0xda, 0x37, 0x3c);
+    let text_col = Color32::from_rgb(0xf2, 0x74, 0x78);
+    let g = ui.painter().layout_no_wrap(label.into(), crate::style::medium(14.0), text_col);
+    let (rect, resp) = ui.allocate_exact_size(vec2((g.size().x + 32.0).max(110.0), 36.0), Sense::click());
+    let fill = if resp.hovered() { Color32::from_rgba_unmultiplied(0xda, 0x37, 0x3c, 42) } else { Color32::TRANSPARENT };
+    ui.painter().rect(rect, 8.0, fill, Stroke::new(1.5_f32, edge));
+    let fg = if resp.hovered() { Color32::WHITE } else { text_col };
+    let g = ui.painter().layout_no_wrap(label.into(), crate::style::medium(14.0), fg);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Compact coloured status badge pill (dot + label).
+pub(super) fn status_pill(ui: &mut Ui, label: &str, color: Color32) {
+    let g = ui.painter().layout_no_wrap(label.into(), crate::style::medium(13.0), color);
+    let size = vec2(g.size().x + 26.0, 26.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect(
+        rect,
+        13.0,
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 110)),
+    );
+    ui.painter().circle_filled(pos2(rect.left() + 11.0, rect.center().y), 4.0, color);
+    ui.painter().galley(pos2(rect.left() + 19.0, rect.center().y - g.size().y / 2.0), g, color);
+}
+
 /// Title and description with a button on the right. True when clicked.
 fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label: &str, danger: bool) -> bool {
     let mut clicked = false;
@@ -336,7 +375,7 @@ fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label: &str, dang
         row_text(ui, t, title, desc, w, false);
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             clicked = if danger {
-                ui.add(Button::new(RichText::new(label).size(14.0).color(Color32::WHITE)).fill(t.danger).rounding(8.0).min_size(vec2(0.0, 36.0))).clicked()
+                danger_solid_button(ui, label).clicked()
             } else {
                 secondary_button(ui, t, label).clicked()
             };
@@ -369,7 +408,7 @@ fn radio_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, selected: bool) ->
 }
 
 /// Small grey text under a group.
-fn note(ui: &mut Ui, t: &Theme, text: &str) {
+pub(super) fn note(ui: &mut Ui, t: &Theme, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).size(14.0).color(t.text_muted)).wrap());
     ui.add_space(12.0);
 }
@@ -390,7 +429,7 @@ fn related(ui: &mut Ui, t: &Theme, icon_name: &str, title: &str, desc: &str) -> 
     ui.painter().text(pos2(rect.left() + 48.0, rect.center().y - 10.0), Align2::LEFT_CENTER, title, crate::style::medium(16.0), t.header_primary);
     let g = ui.painter().layout_no_wrap(desc.to_string(), FontId::proportional(14.0), t.text_muted);
     ui.painter().with_clip_rect(rect.with_max_x(rect.right() - 28.0)).galley(pos2(rect.left() + 48.0, rect.center().y + 2.0), g, t.text_muted);
-    ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::CENTER_CENTER, "›", FontId::proportional(22.0), t.interactive_normal);
+    ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::CENTER_CENTER, "â€º", FontId::proportional(22.0), t.interactive_normal);
     ui.add_space(8.0);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
@@ -464,7 +503,7 @@ pub(super) fn secondary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Res
     ui.add(Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(60.0, 36.0)))
 }
 
-fn primary_button(ui: &mut Ui, label: &str) -> egui::Response {
+pub(super) fn primary_button(ui: &mut Ui, label: &str) -> egui::Response {
     ui.add(Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(BRAND).rounding(8.0).min_size(vec2(0.0, 36.0)))
 }
 
@@ -622,7 +661,7 @@ impl RustCord {
         }
     }
 
-    /// Settings RustCord follows itself (animated emoji…).
+    /// Settings RustCord follows itself (animated emojiâ€¦).
     pub fn apply_discord_settings(&mut self) {
         super::ANIMATE_EMOJI.store(self.discord_setting("animate_emoji", true), std::sync::atomic::Ordering::Relaxed);
         // Sticker animations: kept for the next launch too (see LocalPrefs).
@@ -687,6 +726,9 @@ impl RustCord {
             if self.settings_open && !self.demo {
                 self.api("us:proto-get", reqwest::Method::GET, "/users/@me/settings-proto/1", None);
             }
+        }
+        if !self.settings_open || self.settings_tab != SettingsTab::Account {
+            ctx.data_mut(|d| d.remove::<u8>(egui::Id::new("settings_reveal_field")));
         }
         if !self.settings_open {
             return;
@@ -950,12 +992,12 @@ impl RustCord {
     }
 
     /// A row that only opens the matching page on discord.com.
-    fn open_discord(&mut self, ui: &Ui, what: &str) {
+    pub(super) fn open_discord(&mut self, ui: &Ui, what: &str) {
         ui.ctx().open_url(egui::OpenUrl::new_tab("https://discord.com/channels/@me"));
         self.toast(format!("Opened discord.com: {what} there."), false);
     }
 
-    /// "Loading…" / error line while your settings come in. True when ready.
+    /// "Loadingâ€¦" / error line while your settings come in. True when ready.
     fn settings_ready(&mut self, ui: &mut Ui, t: &Theme) -> bool {
         match self.api_results.get("us:settings") {
             Some(Ok(_)) => true,
@@ -992,13 +1034,16 @@ impl RustCord {
         if !self.demo {
             self.api_get_once("us:sessions", "/auth/sessions");
         }
-        let reveal_id = egui::Id::new("settings_reveal");
+        let reveal_id = egui::Id::new("settings_reveal_field");
         // Streamer Mode: your email and phone stay hidden, with no way to show them.
+        // 0 = none, 1 = email, 2 = phone (only one revealed at a time, auto-hidden on tab change).
         let streaming = self.prefs.streaming_hides(|p| p.streamer_hide_personal);
-        let reveal = !streaming && ui.data(|d| d.get_temp::<bool>(reveal_id).unwrap_or(false));
+        let revealed = if streaming { 0 } else { ui.data(|d| d.get_temp::<u8>(reveal_id).unwrap_or(0)) };
+        let reveal_email = revealed == 1;
+        let reveal_phone = revealed == 2;
         section(ui, t, 0, "Account Info");
         // Label on the left; value, "Reveal" and a button on the right.
-        let row = |ui: &mut Ui, label: &str, value: String, reveal_toggle: bool, button: &str| -> bool {
+        let row = |ui: &mut Ui, label: &str, value: String, reveal_slot: u8, button: &str| -> bool {
             let mut clicked = false;
             ui.horizontal(|ui| {
                 ui.set_height(40.0);
@@ -1008,9 +1053,10 @@ impl RustCord {
                         clicked = secondary_button(ui, t, button).clicked();
                         ui.add_space(4.0);
                     }
-                    if reveal_toggle && !streaming {
-                        if ui.add(egui::Label::new(RichText::new(if reveal { "Hide" } else { "Reveal" }).size(14.0).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            ui.data_mut(|d| d.insert_temp(reveal_id, !reveal));
+                    if reveal_slot != 0 && !streaming {
+                        let is_shown = revealed == reveal_slot;
+                        if ui.add(egui::Label::new(RichText::new(if is_shown { "Hide" } else { "Reveal" }).size(14.0).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            ui.data_mut(|d| d.insert_temp(reveal_id, if is_shown { 0u8 } else { reveal_slot }));
                         }
                     }
                     ui.label(RichText::new(value).size(16.0).color(t.text_normal));
@@ -1020,33 +1066,34 @@ impl RustCord {
             clicked
         };
         let s = |k: &str| me.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        let email = s("email");
         let mask_email = |e: &str| match e.split_once('@') {
-            Some((name, domain)) if !reveal => format!("{}@{domain}", "*".repeat(name.chars().count())),
+            Some((name, domain)) if !reveal_email => format!("{}@{domain}", "*".repeat(name.chars().count())),
             _ => e.to_string(),
         };
         let phone = s("phone");
-        let mask_phone = |p: &str| if reveal || p.len() < 4 { p.to_string() } else { format!("{}{}", "*".repeat(p.len() - 4), &p[p.len() - 4..]) };
+        let mask_phone = |p: &str| if reveal_phone || p.len() < 4 { p.to_string() } else { format!("{}{}", "*".repeat(p.len() - 4), &p[p.len() - 4..]) };
         self.account_answer();
         let mut open_web = false;
         let editing = self.account_edit.kind;
         let label = |kind: u8| if editing == kind { "Cancel" } else { "Edit" };
         let mut toggle: Option<u8> = None;
-        if row(ui, "Username", s("username"), false, label(1)) {
+        if row(ui, "Username", s("username"), 0, label(1)) {
             toggle = Some(1);
         }
         self.account_editor(ui, t, 1);
-        if row(ui, "Email", if s("email").is_empty() { "None".into() } else { mask_email(&s("email")) }, true, label(2)) {
+        if row(ui, "Email", if email.is_empty() { "None".into() } else { mask_email(&email) }, if email.is_empty() { 0 } else { 1 }, label(2)) {
             toggle = Some(2);
         }
         self.account_editor(ui, t, 2);
-        open_web |= row(ui, "Phone Number", if phone.is_empty() { "None".into() } else { mask_phone(&phone) }, true, "Edit");
+        open_web |= row(ui, "Phone Number", if phone.is_empty() { "None".into() } else { mask_phone(&phone) }, if phone.is_empty() { 0 } else { 2 }, "Edit");
         let id = s("id");
-        if row(ui, "User ID", id.clone(), false, "Copy") {
+        if row(ui, "User ID", id.clone(), 0, "Copy") {
             ui.ctx().copy_text(id);
         }
 
         section(ui, t, 1, "Password & Security");
-        if row(ui, "Password", String::new(), false, label(3)) {
+        if row(ui, "Password", String::new(), 0, label(3)) {
             toggle = Some(3);
         }
         self.account_editor(ui, t, 3);
@@ -1054,7 +1101,7 @@ impl RustCord {
             self.account_edit = crate::features::AccountEdit { kind: if editing == kind { 0 } else { kind }, ..Default::default() };
         }
         let mfa = me.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false);
-        row(ui, "Multi-Factor Authentication", if mfa { "Enabled".into() } else { "Not enabled".into() }, false, "");
+        row(ui, "Multi-Factor Authentication", if mfa { "Enabled".into() } else { "Not enabled".into() }, 0, "");
         let sessions = match self.api_results.get("us:sessions") {
             Some(Ok(v)) => v["user_sessions"].as_array().cloned(),
             _ => None,
@@ -1062,11 +1109,11 @@ impl RustCord {
         let count = match &sessions {
             Some(list) => format!("{} device{}", list.len(), if list.len() == 1 { "" } else { "s" }),
             None if self.demo => "1 device".into(),
-            None => "…".into(),
+            None => "â€¦".into(),
         };
         let shown_id = egui::Id::new("settings_devices_open");
         let shown = ui.data(|d| d.get_temp::<bool>(shown_id).unwrap_or(false));
-        if row(ui, "Logged-in Devices", count, false, if shown { "Hide" } else { "Show" }) {
+        if row(ui, "Logged-in Devices", count, 0, if shown { "Hide" } else { "Show" }) {
             ui.data_mut(|d| d.insert_temp(shown_id, !shown));
         }
         if shown {
@@ -1076,7 +1123,7 @@ impl RustCord {
                 let platform = info["platform"].as_str().unwrap_or("");
                 let place = info["location"].as_str().unwrap_or("");
                 let hash = dev["id_hash"].as_str().unwrap_or("").to_string();
-                let name = if platform.is_empty() { os.to_string() } else { format!("{os} · {platform}") };
+                let name = if platform.is_empty() { os.to_string() } else { format!("{os} Â· {platform}") };
                 let mut log_out = false;
                 Frame::none().fill(overlay(0.04)).rounding(8.0).inner_margin(Margin::symmetric(14.0, 10.0)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1106,33 +1153,187 @@ impl RustCord {
         }
 
         section(ui, t, 2, "Account Status");
-        web(ui, t, "Age Group", "Some content and settings meant for adults are only available once Discord has confirmed that you're an adult.");
         if !self.demo {
             self.api_get_once("us:standing", "/safety-hub/@me");
         }
-        let standing = match self.api_results.get("us:standing") {
-            Some(Ok(v)) => v["account_standing"]["state"].as_u64(),
-            _ => None,
+
+        // Age Group (functional: reads age_verification_status / nsfw_allowed from /users/@me and /safety-hub/@me).
+        let standing_json = self.api_results.get("us:standing").and_then(|r| r.as_ref().ok()).cloned();
+        let age_status = me.get("age_verification_status").and_then(Value::as_u64);
+        let nsfw_allowed = me.get("nsfw_allowed").and_then(Value::as_bool);
+        let hub_age = standing_json.as_ref().and_then(|v| v.get("age_group").and_then(Value::as_u64));
+        let (age_label, age_desc, age_color, needs_verify) = if self.demo || age_status == Some(3) || hub_age == Some(3) || nsfw_allowed == Some(true) {
+            (
+                "Adult (18+)",
+                "Your account is confirmed in the adult age group. Age-restricted channels and settings are available.",
+                Color32::from_rgb(0x23, 0xa5, 0x5a),
+                false,
+            )
+        } else if age_status == Some(2) || hub_age == Some(2) || nsfw_allowed == Some(false) {
+            (
+                "Teen (Under 18)",
+                "Your account is in the teen age group. Age-restricted channels and adult settings are hidden.",
+                Color32::from_rgb(0xf0, 0xb2, 0x32),
+                true,
+            )
+        } else {
+            (
+                "Unverified",
+                "Some content and settings meant for adults are only available once Discord has confirmed that you're an adult.",
+                t.text_muted,
+                true,
+            )
         };
-        match standing {
-            Some(state) => {
-                let (label, about, color) = match state {
-                    100 => ("All good!", "Thanks for keeping Discord's Terms of Service and Community Guidelines. Your account has no active violations.", Color32::from_rgb(0x23, 0xa5, 0x5a)),
-                    200 => ("Limited", "You broke Discord's rules. Some parts of Discord are limited for your account for now.", Color32::from_rgb(0xf0, 0xb2, 0x32)),
-                    300 => ("Very limited", "You broke Discord's rules more than once or severely. More of Discord is limited for your account.", Color32::from_rgb(0xf0, 0x7a, 0x32)),
-                    400 => ("At risk", "Your account is at risk of being suspended if Discord's rules are broken again.", t.danger),
-                    _ => ("Suspended", "Your account is suspended.", t.danger),
-                };
-                ui.horizontal_top(|ui| {
-                    let w = ui.available_width() - 150.0;
-                    row_text(ui, t, "Account Standing", about, w, false);
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        ui.label(RichText::new(label).font(crate::style::medium(15.0)).color(color));
-                    });
+        let mut refresh_status = false;
+        let mut open_verify = false;
+        Frame::none().fill(overlay(0.04)).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::same(16.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Age Group").font(crate::style::medium(16.0)).color(t.header_primary));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !self.demo && self.api_busy("us:me") {
+                        ui.spinner();
+                    } else {
+                        status_pill(ui, age_label, age_color);
+                    }
                 });
-                ui.add_space(16.0);
+            });
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(age_desc).size(14.0).color(t.text_muted)).wrap());
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if needs_verify && primary_button(ui, "Verify Age on discord.com").clicked() {
+                    open_verify = true;
+                }
+                if !self.demo && secondary_button(ui, t, "Refresh").clicked() {
+                    refresh_status = true;
+                }
+            });
+        });
+        ui.add_space(14.0);
+
+        // Account Standing (functional: 5-step standing meter + active violations list + refresh/retry).
+        let mut retry_standing = false;
+        let mut open_safety = false;
+        Frame::none().fill(overlay(0.04)).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::same(16.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let state_opt = if self.demo {
+                Some(Ok((100u64, Vec::new())))
+            } else {
+                match self.api_results.get("us:standing") {
+                    Some(Ok(v)) => {
+                        let st = v["account_standing"]["state"].as_u64().unwrap_or(100);
+                        let list = v["classifications"].as_array().cloned().unwrap_or_default();
+                        Some(Ok((st, list)))
+                    }
+                    Some(Err(e)) => Some(Err(e.clone())),
+                    None => None,
+                }
+            };
+            match state_opt {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Account Standing").font(crate::style::medium(16.0)).color(t.header_primary));
+                        ui.add_space(8.0);
+                        ui.spinner();
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Checking your account standing with Discordâ€¦").size(14.0).color(t.text_muted));
+                }
+                Some(Err(err)) => {
+                    ui.label(RichText::new("Account Standing").font(crate::style::medium(16.0)).color(t.header_primary));
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(format!("Couldn't fetch account standing: {err}")).size(13.5).color(t.danger)).wrap());
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if secondary_button(ui, t, "Retry").clicked() {
+                            retry_standing = true;
+                        }
+                        if secondary_button(ui, t, "Open on discord.com").clicked() {
+                            open_safety = true;
+                        }
+                    });
+                }
+                Some(Ok((state, violations))) => {
+                    let (step_idx, label, about, color) = match state {
+                        100 => (0usize, "All good!", "Thanks for keeping Discord's Terms of Service and Community Guidelines. Your account has no active violations.", Color32::from_rgb(0x23, 0xa5, 0x5a)),
+                        200 => (1, "Limited", "You broke Discord's rules. Some parts of Discord are limited for your account for now.", Color32::from_rgb(0xf0, 0xb2, 0x32)),
+                        300 => (2, "Very limited", "You broke Discord's rules more than once or severely. More of Discord is limited for your account.", Color32::from_rgb(0xf0, 0x7a, 0x32)),
+                        400 => (3, "At risk", "Your account is at risk of being suspended if Discord's rules are broken again.", t.danger),
+                        _ => (4, "Suspended", "Your account is suspended.", t.danger),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Account Standing").font(crate::style::medium(16.0)).color(t.header_primary));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if !self.demo && secondary_button(ui, t, "Refresh").clicked() {
+                                retry_standing = true;
+                            }
+                            ui.add_space(6.0);
+                            status_pill(ui, label, color);
+                        });
+                    });
+                    ui.add_space(12.0);
+
+                    // 5-step visual standing meter.
+                    let steps = ["All good", "Limited", "Very limited", "At risk", "Suspended"];
+                    let meter_w = ui.available_width();
+                    let (mr, _) = ui.allocate_exact_size(vec2(meter_w, 42.0), Sense::hover());
+                    let pad_x = 34.0_f32;
+                    let span = (mr.width() - pad_x * 2.0).max(40.0);
+                    let node_x = |i: usize| mr.left() + pad_x + span * (i as f32 / (steps.len() - 1) as f32);
+                    let line_y = mr.top() + 12.0;
+                    // Base track + active portion.
+                    ui.painter().line_segment([pos2(node_x(0), line_y), pos2(node_x(4), line_y)], Stroke::new(3.0_f32, overlay(0.18)));
+                    if step_idx > 0 {
+                        ui.painter().line_segment([pos2(node_x(0), line_y), pos2(node_x(step_idx), line_y)], Stroke::new(3.0_f32, color));
+                    }
+                    for (i, name) in steps.iter().enumerate() {
+                        let c = pos2(node_x(i), line_y);
+                        let reached = i <= step_idx;
+                        let current = i == step_idx;
+                        if current {
+                            ui.painter().circle_filled(c, 10.0, Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 56));
+                        }
+                        ui.painter().circle_filled(c, if current { 6.5 } else { 5.0 }, if reached { color } else { overlay(0.28) });
+                        let lbl_col = if current { color } else { t.text_muted };
+                        ui.painter().text(pos2(c.x, line_y + 20.0), Align2::CENTER_CENTER, *name, if current { crate::style::medium(11.5) } else { FontId::proportional(11.0) }, lbl_col);
+                    }
+                    ui.add_space(8.0);
+                    ui.add(egui::Label::new(RichText::new(about).size(14.0).color(t.text_muted)).wrap());
+
+                    if !violations.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(bold("ACTIVE VIOLATIONS").size(11.0).color(t.header_secondary));
+                        ui.add_space(4.0);
+                        for v in &violations {
+                            let desc = v["description"].as_str().unwrap_or("Policy violation");
+                            let exp = v["max_expiration_time"].as_str().unwrap_or("");
+                            Frame::none().fill(overlay(0.05)).rounding(6.0).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(egui::Label::new(RichText::new(desc).size(13.5).color(t.header_primary)).wrap());
+                                if !exp.is_empty() {
+                                    ui.label(RichText::new(format!("Expires: {exp}")).size(12.0).color(t.text_muted));
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
+                    }
+                }
             }
-            None => web(ui, t, "Account Standing", "Whether any parts of Discord are limited for your account because of rule violations."),
+        });
+        ui.add_space(16.0);
+        if refresh_status {
+            self.api("us:me", reqwest::Method::GET, "/users/@me", None);
+            self.api("us:standing", reqwest::Method::GET, "/safety-hub/@me", None);
+        }
+        if retry_standing {
+            self.api("us:standing", reqwest::Method::GET, "/safety-hub/@me", None);
+        }
+        if open_verify {
+            self.open_discord(ui, "verify your age");
+        }
+        if open_safety {
+            self.open_discord(ui, "view your account standing");
         }
 
         section(ui, t, 3, "Family Centre");
@@ -1140,124 +1341,69 @@ impl RustCord {
             self.open_discord(ui, "set up Family Centre");
         }
         ui.add_space(8.0);
-        // Never done from here: both need your password on discord.com.
-        if button_row(ui, t, "Disable your account", "Temporarily disable your account.", "Disable Account", true) {
-            self.open_discord(ui, "disable your account");
-        }
-        if button_row(ui, t, "Close your account", "Permanently close your account.", "Delete Account", true) {
-            self.open_discord(ui, "delete your account");
-        }
+
+        // Account Removal card: Discord's solid "Disable Account" + outlined "Delete Account" + safe inline confirm.
+        let confirm_id = egui::Id::new("settings_account_removal_confirm");
+        let mut confirm: u8 = ui.data(|d| d.get_temp(confirm_id)).unwrap_or(0); // 0 none, 1 disable, 2 delete
+        Frame::none().fill(overlay(0.04)).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::same(16.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Account Removal").font(crate::style::medium(16.0)).color(t.header_primary));
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("Disabling your account means you can recover it at any time after taking this action. Deleting your account is permanent and cannot be undone.")
+                        .size(14.0)
+                        .color(t.text_muted),
+                )
+                .wrap(),
+            );
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                if danger_solid_button(ui, "Disable Account").clicked() {
+                    confirm = if confirm == 1 { 0 } else { 1 };
+                }
+                if danger_outline_button(ui, "Delete Account").clicked() {
+                    confirm = if confirm == 2 { 0 } else { 2 };
+                }
+            });
+            if confirm != 0 {
+                ui.add_space(12.0);
+                let msg = if confirm == 1 {
+                    "Disabling your account requires your password on discord.com. Open Discord in your browser to continue?"
+                } else {
+                    "Deleting your account is permanent and requires verification on discord.com. Open Discord in your browser to continue?"
+                };
+                Frame::none()
+                    .fill(Color32::from_rgba_unmultiplied(0xda, 0x37, 0x3c, 22))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0xda, 0x37, 0x3c, 95)))
+                    .rounding(8.0)
+                    .inner_margin(Margin::same(12.0))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(RichText::new(msg).size(13.5).color(t.header_primary)).wrap());
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if danger_solid_button(ui, "Continue on discord.com").clicked() {
+                                let what = if confirm == 1 { "disable your account" } else { "delete your account" };
+                                self.open_discord(ui, what);
+                                confirm = 0;
+                            }
+                            if secondary_button(ui, t, "Cancel").clicked() {
+                                confirm = 0;
+                            }
+                        });
+                    });
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(confirm_id, confirm));
+        ui.add_space(8.0);
         if self.demo {
             note(ui, t, "You're in demo mode: nothing is sent to Discord.");
         }
         if open_web {
             self.open_discord(ui, "your phone number is changed");
         }
-    }
-
-    fn profiles_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        heading(ui, t, "Profiles");
-        let Some(me) = self.store.me.clone() else {
-            ui.spinner();
-            return;
-        };
-        let profile = self.profiles.get(&(me.id, None)).and_then(|r| r.as_ref().ok()).cloned();
-        self.want_profile(me.id, None);
-        // Edit buffers live in egui memory until saved.
-        let id = egui::Id::new("settings_profile_edit");
-        let mut edit: (String, String, String) = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| {
-            (
-                me.global_name.clone().unwrap_or_default(),
-                profile.as_ref().and_then(|p| p.pronouns()).unwrap_or("").to_string(),
-                profile.as_ref().and_then(|p| p.bio()).unwrap_or("").to_string(),
-            )
-        });
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(380.0);
-                let field = |ui: &mut Ui, label: &str, text: &mut String, multiline: bool, max: usize| {
-                    ui.label(RichText::new(label).size(12.0).color(t.header_secondary));
-                    ui.add_space(4.0);
-                    Frame::none().fill(Color32::from_black_alpha(31)).stroke(Stroke::new(1.0_f32, overlay(0.2))).rounding(8.0).inner_margin(Margin::same(10.0)).show(ui, |ui| {
-                        let w = ui.available_width();
-                        if multiline {
-                            ui.add(TextEdit::multiline(text).frame(false).desired_rows(4).desired_width(w).char_limit(max));
-                        } else {
-                            ui.add(TextEdit::singleline(text).frame(false).desired_width(w).char_limit(max));
-                        }
-                    });
-                    ui.add_space(14.0);
-                };
-                field(ui, "Display Name", &mut edit.0, false, 32);
-                field(ui, "Pronouns", &mut edit.1, false, 40);
-                field(ui, "About Me", &mut edit.2, true, 190);
-                ui.label(RichText::new("Avatar").size(12.0).color(t.header_secondary));
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if primary_button(ui, "Change Avatar").clicked() {
-                        self.pick_avatar();
-                    }
-                });
-            });
-            ui.add_space(24.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new("Preview").size(12.0).color(t.header_secondary));
-                ui.add_space(6.0);
-                let (r, _) = ui.allocate_exact_size(vec2(96.0, 96.0), Sense::hover());
-                paint_avatar(ui, r, Some(me.avatar_or_default(160)), me.display_name());
-                ui.add_space(8.0);
-                let name = if edit.0.trim().is_empty() { me.username.clone() } else { edit.0.clone() };
-                ui.label(RichText::new(name).font(strong(20.0)).color(t.header_primary));
-                ui.label(RichText::new(&me.username).size(14.0).color(t.text_normal));
-            });
-        });
-        let original = (
-            me.global_name.clone().unwrap_or_default(),
-            profile.as_ref().and_then(|p| p.pronouns()).unwrap_or("").to_string(),
-            profile.as_ref().and_then(|p| p.bio()).unwrap_or("").to_string(),
-        );
-        if edit != original {
-            ui.add_space(16.0);
-            Frame::none().fill(t.bg_tertiary).rounding(8.0).inner_margin(Margin::same(10.0)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Careful — you have unsaved changes!").size(15.0).color(t.header_primary));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let save = ui.add(Button::new(RichText::new("Save Changes").size(14.0).color(Color32::WHITE)).fill(Color32::from_rgb(0x24, 0x80, 0x46)).rounding(8.0).min_size(vec2(0.0, 32.0)));
-                        if save.clicked() {
-                            if edit.0 != original.0 {
-                                let name = edit.0.trim();
-                                self.api("us:me-patch", reqwest::Method::PATCH, "/users/@me", Some(json!({ "global_name": if name.is_empty() { Value::Null } else { Value::String(name.to_string()) } })));
-                            }
-                            if edit.1 != original.1 || edit.2 != original.2 {
-                                self.api("us:profile-patch", reqwest::Method::PATCH, "/users/@me/profile", Some(json!({ "pronouns": edit.1, "bio": edit.2 })));
-                            }
-                            self.profiles.remove(&(me.id, None));
-                            self.profile_requested.remove(&(me.id, None));
-                        }
-                        if ui.add(egui::Label::new(RichText::new("Reset").size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click())).clicked() {
-                            edit = original.clone();
-                        }
-                    });
-                });
-            });
-        }
-        for tag in ["us:me-patch", "us:profile-patch", "us:avatar"] {
-            match self.api_take(tag) {
-                Some(Ok(v)) => {
-                    if let Ok(u) = serde_json::from_value::<discord::model::User>(v.clone()) {
-                        if !u.username.is_empty() {
-                            self.store.me = Some(u);
-                        }
-                    }
-                    self.toast("Profile saved.", false);
-                    ui.data_mut(|d| d.remove::<(String, String, String)>(id));
-                    return;
-                }
-                Some(Err(e)) => self.toast(format!("Couldn't save your profile: {e}"), true),
-                None => {}
-            }
-        }
-        ui.data_mut(|d| d.insert_temp(id, edit));
     }
 
     /// The answer to an account change (see `account_editor`).
@@ -1484,22 +1630,6 @@ impl RustCord {
         }
     }
 
-    /// Pick a picture and make it your avatar.
-    fn pick_avatar(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "gif", "webp"]).pick_file() else { return };
-        let Ok(bytes) = std::fs::read(&path) else { return };
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
-        let mime = match ext.as_str() {
-            "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            _ => "image/png",
-        };
-        use base64::Engine;
-        let data = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
-        self.api("us:avatar", reqwest::Method::PATCH, "/users/@me", Some(json!({ "avatar": data })));
-    }
-
     /// One of the two data consents (`usage_statistics`, `personalization`).
     fn consent_toggle(&mut self, ui: &mut Ui, t: &Theme, key: &str, title: &str, desc: &str) {
         let on = match self.api_results.get("us:consent") {
@@ -1548,21 +1678,9 @@ impl RustCord {
         self.proto_toggle(ui, t, &[8, 35], "Show my message content from Discoverable channels on web pages", "Allow message content that you send in Discoverable channels to appear on web pages. Admins of Discoverable servers control which channels are Discoverable. These messages will appear as you wrote them, but won't show your username.", true, true, true);
         self.proto_toggle(ui, t, &[19, 1], "Allow my voice to be recorded in Clips", "Allows your voice to be included when someone in the same voice channel uses Clips.", false, true, true);
         self.data_request(ui, t);
-        // RustCord's own: the registry behind the RustCord badge.
-        subheading(ui, t, "Ferrite");
-        let desc = if crate::registry::url().is_some() {
-            "Shows other Ferrite users a Ferrite badge on your profile, with how long you've used Ferrite and whether you're on it now (not while you're Invisible), and shows you theirs. While on, Ferrite tells Ferrite's registry server every few minutes that you're using it, and asks it about the profiles you open; the server sees your IP address and a hash of your user ID, which anyone who knows your ID can work out. While off, Ferrite doesn't contact it at all."
-        } else {
-            "Shows other Ferrite users a Ferrite badge on your profile, with how long you've used Ferrite and whether you're on it now. Badges are off in this build."
-        };
-        if let Some(v) = toggle_row(ui, t, "Show that I use Ferrite", desc, self.prefs.share_rustcord) {
-            self.prefs.share_rustcord = v;
-            self.save_prefs();
-            self.start_registry(true);
-        }
 
         section(ui, t, 1, "Profile Privacy");
-        note(ui, t, "Control who can see your profile info – like your bio and connected accounts.");
+        note(ui, t, "Control who can see your profile info â€“ like your bio and connected accounts.");
         if self.settings_ready(ui, t) {
             subheading(ui, t, "Share my full profile with");
             let vis = self.setting_value("profile_visibility").and_then(|v| v.as_u64()).unwrap_or(3);
@@ -1578,7 +1696,7 @@ impl RustCord {
             ui.add_space(12.0);
         }
         self.proto_toggle(ui, t, &[7, 24], "Share when I update my profile", "Allow friends to receive a push notification when you update your profile.", false, true, true);
-        if related(ui, t, "activity", "Activity Privacy", "Control how your game and app activity is shared – what's visible and who sees it.") {
+        if related(ui, t, "activity", "Activity Privacy", "Control how your game and app activity is shared â€“ what's visible and who sees it.") {
             self.go_settings(SettingsTab::ActivityPrivacy);
         }
     }
@@ -1654,7 +1772,7 @@ impl RustCord {
         self.proto_toggle(ui, t, &[8, 33], "Show personalised messages", "Show personalised messages on incoming friend requests. If you accept, the message will still appear in your DMs.", true, false, true);
 
         section(ui, t, 4, "Connected Games");
-        note(ui, t, "These are settings for games that use Discord to power their social experiences. Games you've connected are managed under Connected Apps → Authorised Apps.");
+        note(ui, t, "These are settings for games that use Discord to power their social experiences. Games you've connected are managed under Connected Apps â†’ Authorised Apps.");
         if related(ui, t, "connections", "Authorised Apps", "Manage your games in Authorised Apps") {
             self.go_settings(SettingsTab::Connections);
             ui.data_mut(|d| d.insert_temp(jump_id(), 1usize));
@@ -1853,314 +1971,7 @@ impl RustCord {
         }
     }
 
-    // ---- Billing --------------------------------------------------------------
-
-    /// Billing pages show what you have (Boosts, subscriptions, gifts, past
-    /// payments) and redeem codes. Paying, cancelling and your cards stay on
-    /// discord.com: a button to the real page.
-    fn billing_stub(&mut self, ui: &mut Ui, t: &Theme, text: &str, button: &str, what: &str) {
-        if !text.is_empty() {
-            note(ui, t, text);
-        }
-        if secondary_button(ui, t, button).clicked() {
-            self.open_discord(ui, what);
-        }
-        ui.add_space(8.0);
-    }
-
-    /// A list a billing page shows: `None` while it loads (a spinner or the
-    /// error is drawn), the rows once it's there. Demo mode has none.
-    fn billing_list(&mut self, ui: &mut Ui, t: &Theme, tag: &str, path: &str) -> Option<Vec<Value>> {
-        if self.demo {
-            return Some(Vec::new());
-        }
-        self.api_get_once(tag, path);
-        match self.api_results.get(tag) {
-            Some(Ok(Value::Array(a))) => Some(a.clone()),
-            Some(Ok(_)) => Some(Vec::new()),
-            Some(Err(e)) => {
-                ui.label(RichText::new(format!("Couldn't load this: {e}")).color(t.danger));
-                if ui.button("Try again").clicked() {
-                    self.api(tag, reqwest::Method::GET, path.to_string(), None);
-                }
-                None
-            }
-            None => {
-                ui.spinner();
-                None
-            }
-        }
-    }
-
-    fn boost_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        section(ui, t, 0, "Server Boosts");
-        note(ui, t, "Boosting a server unlocks perks for everyone in that server.");
-        if let Some(slots) = self.billing_list(ui, t, "us:boost-slots", "/users/@me/guilds/premium/subscription-slots") {
-            subheading(ui, t, &format!("Your Boosts — {}", slots.len()));
-            if slots.is_empty() {
-                note(ui, t, "You have no Boosts.");
-            }
-            for slot in &slots {
-                let guild = Id::from_value(&slot["premium_guild_subscription"]["guild_id"]);
-                let name = match guild {
-                    Some(g) => self.store.guilds.get(&g).map_or_else(|| "A server you're no longer in".to_string(), |gs| gs.guild.name.clone()),
-                    None => "Unused Boost".to_string(),
-                };
-                let cooldown = slot["cooldown_ends_at"].as_str().and_then(|c| chrono::DateTime::parse_from_rfc3339(c).ok()).filter(|c| *c > chrono::Utc::now());
-                let mut status = match (guild.is_some(), cooldown) {
-                    (_, Some(c)) => format!("On cooldown until {}", long_date(&c.to_rfc3339())),
-                    (true, None) => "Can be moved to another server".to_string(),
-                    (false, None) => "Ready to use".to_string(),
-                };
-                if slot["canceled"].as_bool() == Some(true) {
-                    status.push_str(" · Cancelled");
-                }
-                Frame::none().fill(overlay(0.04)).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(name).font(crate::style::medium(16.0)).color(t.header_primary));
-                    ui.label(RichText::new(status).size(13.0).color(t.text_muted));
-                });
-                ui.add_space(8.0);
-            }
-        }
-        self.billing_stub(ui, t, "Buying, moving and cancelling Boosts happens on Discord (mind the 7-day cooldown).", "Manage Boosts on discord.com", "manage your Boosts");
-        subheading(ui, t, "Perks");
-        let perks: &[(&str, [&str; 3])] = &[
-            ("Emoji Slots", ["100", "150", "250"]),
-            ("Sticker Slots", ["15", "30", "60"]),
-            ("Soundboard Slots", ["24", "36", "48"]),
-            ("Stream Quality", ["720p & 60 fps", "1080p & 60 fps", "1080p & 60 fps"]),
-            ("Audio Quality", ["128 kbps", "256 kbps", "384 kbps"]),
-            ("Upload Size Limit", ["10 MB", "50 MB", "100 MB"]),
-            ("Video Stage Seats", ["50", "150", "300"]),
-        ];
-        Grid::new("boost_perks").num_columns(4).spacing(vec2(28.0, 12.0)).show(ui, |ui| {
-            ui.label("");
-            for (level, boosts) in [("Level 1", "2 Boosts"), ("Level 2", "7 Boosts"), ("Level 3", "14 Boosts")] {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(level).font(crate::style::medium(15.0)).color(t.header_primary));
-                    ui.label(RichText::new(boosts).size(12.0).color(t.text_muted));
-                });
-            }
-            ui.end_row();
-            for (name, levels) in perks {
-                ui.label(RichText::new(*name).size(15.0).color(t.header_primary));
-                for v in levels {
-                    ui.label(RichText::new(*v).size(15.0).color(t.text_normal));
-                }
-                ui.end_row();
-            }
-        });
-    }
-
-    fn subscriptions_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        section(ui, t, 0, "Subscriptions");
-        if let Some(subs) = self.billing_list(ui, t, "us:subscriptions", "/users/@me/billing/subscriptions?sync_level=1&with_gift_subscription=true") {
-            if subs.is_empty() {
-                note(ui, t, "You have no subscriptions.");
-            }
-            for sub in &subs {
-                let plans: Vec<String> = sub["items"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|item| {
-                        let name = plan_name(item["plan_id"].as_str().unwrap_or(""));
-                        match item["quantity"].as_u64().unwrap_or(1) {
-                            0 | 1 => name.to_string(),
-                            n => format!("{n} × {name}"),
-                        }
-                    })
-                    .collect();
-                let title = if plans.is_empty() { "Subscription".to_string() } else { plans.join(" + ") };
-                let end = sub["current_period_end"].as_str().map(long_date).unwrap_or_default();
-                let (state, color) = match sub["status"].as_u64().unwrap_or(1) {
-                    1 => ("Active", Color32::from_rgb(0x23, 0xa5, 0x5a)),
-                    2 => ("Payment overdue", t.danger),
-                    3 => ("Cancelled", Color32::from_rgb(0xf0, 0xb2, 0x32)),
-                    4 => ("Ended", t.text_muted),
-                    6 => ("On hold", Color32::from_rgb(0xf0, 0xb2, 0x32)),
-                    _ => ("Inactive", t.text_muted),
-                };
-                let when = match sub["status"].as_u64().unwrap_or(1) {
-                    1 if !end.is_empty() => format!("Renews on {end}"),
-                    3 if !end.is_empty() => format!("Ends on {end}"),
-                    _ => String::new(),
-                };
-                let since = sub["created_at"].as_str().map(long_date).unwrap_or_default();
-                Frame::none().fill(overlay(0.04)).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&title).font(crate::style::medium(16.0)).color(t.header_primary));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(RichText::new(state).font(crate::style::medium(14.0)).color(color));
-                        });
-                    });
-                    if !when.is_empty() {
-                        ui.label(RichText::new(when).size(14.0).color(t.text_normal));
-                    }
-                    if !since.is_empty() {
-                        ui.label(RichText::new(format!("Subscribed since {since}")).size(13.0).color(t.text_muted));
-                    }
-                });
-                ui.add_space(8.0);
-            }
-        }
-        self.billing_stub(ui, t, "Changing or cancelling a plan happens on Discord.", "Manage Subscriptions on discord.com", "manage your subscriptions");
-    }
-
-    fn gifts_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        section(ui, t, 0, "Redeem Codes");
-        note(ui, t, "Received a code for Nitro or a game? That's exciting! Enter it below.");
-        let code_id = egui::Id::new("settings_gift_code");
-        let mut text: String = ui.data(|d| d.get_temp(code_id)).unwrap_or_default();
-        // A pasted gift link works too: the code is its last part.
-        let code: String = text.trim().trim_end_matches('/').rsplit('/').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-        let mut look_up = false;
-        ui.horizontal(|ui| {
-            Frame::none().fill(Color32::from_black_alpha(31)).stroke(Stroke::new(1.0_f32, overlay(0.2))).rounding(8.0).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
-                let r = ui.add(TextEdit::singleline(&mut text).frame(false).hint_text("WUMP-USWU-MPUS-WUMP").desired_width(ui.available_width() - 130.0));
-                look_up |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            });
-            look_up |= primary_button(ui, "Check Code").clicked();
-        });
-        ui.data_mut(|d| d.insert_temp(code_id, text));
-        if look_up && !code.is_empty() && !self.demo {
-            self.api_results.remove("us:gift-redeem");
-            self.api("us:gift-code", reqwest::Method::GET, format!("/entitlements/gift-codes/{code}?with_application=false&with_subscription_plan=true"), None);
-        }
-        ui.add_space(8.0);
-        if self.api_busy("us:gift-code") || self.api_busy("us:gift-redeem") {
-            ui.spinner();
-        }
-        match self.api_results.get("us:gift-redeem") {
-            Some(Ok(_)) => {
-                ui.label(RichText::new("Redeemed! It's on your account now.").font(crate::style::medium(15.0)).color(Color32::from_rgb(0x23, 0xa5, 0x5a)));
-            }
-            Some(Err(e)) => {
-                ui.label(RichText::new(format!("Couldn't redeem that code: {e}")).color(t.danger));
-            }
-            None => {}
-        }
-        let found = match self.api_results.get("us:gift-code") {
-            Some(Ok(v)) => Some(Ok(v.clone())),
-            Some(Err(e)) => Some(Err(e.clone())),
-            None => None,
-        };
-        match found {
-            Some(Ok(gift)) if !matches!(self.api_results.get("us:gift-redeem"), Some(Ok(_))) => {
-                let what = gift["subscription_plan"]["name"].as_str().or(gift["store_listing"]["sku"]["name"].as_str()).unwrap_or("A gift").to_string();
-                let used = gift["redeemed"].as_bool() == Some(true) || (gift["max_uses"].as_u64().is_some_and(|m| m > 0 && gift["uses"].as_u64().unwrap_or(0) >= m));
-                let expired = gift["expires_at"].as_str().and_then(|e| chrono::DateTime::parse_from_rfc3339(e).ok()).is_some_and(|e| e < chrono::Utc::now());
-                let from = gift["user"]["global_name"].as_str().or(gift["user"]["username"].as_str()).map(|u| format!("From {u}")).unwrap_or_default();
-                let gift_code = gift["code"].as_str().unwrap_or("").to_string();
-                let mut redeem = false;
-                Frame::none().fill(overlay(0.04)).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(&what).font(crate::style::medium(16.0)).color(t.header_primary));
-                            if !from.is_empty() {
-                                ui.label(RichText::new(&from).size(13.0).color(t.text_muted));
-                            }
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if used {
-                                ui.label(RichText::new("Already redeemed").size(14.0).color(t.text_muted));
-                            } else if expired {
-                                ui.label(RichText::new("Expired").size(14.0).color(t.text_muted));
-                            } else {
-                                redeem = primary_button(ui, "Redeem").clicked();
-                            }
-                        });
-                    });
-                });
-                if redeem && !gift_code.is_empty() {
-                    self.api("us:gift-redeem", reqwest::Method::POST, format!("/entitlements/gift-codes/{gift_code}/redeem"), Some(json!({ "channel_id": null, "payment_source_id": null })));
-                }
-            }
-            Some(Err(e)) => {
-                let text = if e.contains("404") || e.contains("10038") { "That code isn't valid. Check it and try again.".to_string() } else { format!("Couldn't check that code: {e}") };
-                ui.label(RichText::new(text).color(t.danger));
-            }
-            _ => {}
-        }
-        if self.demo {
-            note(ui, t, "You're in demo mode: codes aren't checked.");
-        }
-
-        section(ui, t, 1, "The Gifting Badge");
-        Grid::new("gifting_badge").num_columns(2).spacing(vec2(28.0, 8.0)).show(ui, |ui| {
-            for (name, n) in [("Patron", "Gifted 1x"), ("Champion", "Gifted 2x"), ("Luminary", "Gifted 3x"), ("Icon", "Gifted 6x"), ("Hero", "Gifted 10x"), ("Legend", "Gifted 20x")] {
-                ui.label(RichText::new(name).font(crate::style::medium(15.0)).color(t.header_primary));
-                ui.label(RichText::new(n).size(14.0).color(t.text_muted));
-                ui.end_row();
-            }
-        });
-        ui.add_space(8.0);
-        note(ui, t, "Your badge progresses as you gift. Exceptions include when a gift is refunded or when fraud is detected.");
-
-        section(ui, t, 2, "Gifts I Purchased");
-        if let Some(gifts) = self.billing_list(ui, t, "us:gifts", "/users/@me/entitlements/gifts") {
-            if gifts.is_empty() {
-                note(ui, t, "You have no gifts waiting to be given.");
-            }
-            for gift in &gifts {
-                let name = gift["sku"]["name"].as_str().or(gift["subscription_plan"]["name"].as_str()).unwrap_or("A gift");
-                Frame::none().fill(overlay(0.04)).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(name).font(crate::style::medium(16.0)).color(t.header_primary));
-                    ui.label(RichText::new("Not given yet. Create its gift link on discord.com.").size(13.0).color(t.text_muted));
-                });
-                ui.add_space(8.0);
-            }
-        }
-    }
-
-    fn billing_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        section(ui, t, 0, "Payment Methods");
-        self.billing_stub(ui, t, "Your cards and other payment methods, your gift card balance and where to add a new one.", "Manage Payment Methods on discord.com", "manage your payment methods");
-        section(ui, t, 1, "Transaction History");
-        if let Some(payments) = self.billing_list(ui, t, "us:payments", "/users/@me/billing/payments?limit=30") {
-            if payments.is_empty() {
-                note(ui, t, "You have no past payments.");
-            }
-            for pay in &payments {
-                let what = pay["description"].as_str().filter(|d| !d.is_empty()).or(pay["sku"]["name"].as_str()).unwrap_or("Payment");
-                let date = pay["created_at"].as_str().map(long_date).unwrap_or_default();
-                let amount = money(pay["amount"].as_i64().unwrap_or(0), pay["currency"].as_str().unwrap_or(""));
-                let refunded = pay["amount_refunded"].as_i64().unwrap_or(0) > 0;
-                let (state, color) = match pay["status"].as_u64().unwrap_or(1) {
-                    0 => ("Pending", t.text_muted),
-                    1 if refunded => ("Refunded", Color32::from_rgb(0xf0, 0xb2, 0x32)),
-                    1 => ("", t.text_muted),
-                    2 => ("Failed", t.danger),
-                    3 => ("Reversed", Color32::from_rgb(0xf0, 0xb2, 0x32)),
-                    4 => ("Refunded", Color32::from_rgb(0xf0, 0xb2, 0x32)),
-                    _ => ("Cancelled", t.text_muted),
-                };
-                ui.horizontal(|ui| {
-                    ui.set_height(44.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new(what).size(15.0).color(t.header_primary));
-                        ui.label(RichText::new(&date).size(13.0).color(t.text_muted));
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(&amount).font(crate::style::medium(15.0)).color(t.header_primary));
-                        if !state.is_empty() {
-                            ui.add_space(8.0);
-                            ui.label(RichText::new(state).size(13.0).color(color));
-                        }
-                    });
-                });
-                let y = ui.cursor().top();
-                ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, t.border_subtle));
-            }
-        }
-    }
-
-    /// Data & Privacy → "Request my data": pick what goes in the package,
+    /// Data & Privacy â†’ "Request my data": pick what goes in the package,
     /// then ask Discord for it (it emails you a link; one request per 30 days).
     fn data_request(&mut self, ui: &mut Ui, t: &Theme) {
         if !self.demo {
@@ -2332,7 +2143,7 @@ impl RustCord {
             self.save_prefs();
         }
         ui.add_space(12.0);
-        note(ui, t, "Custom themes and QuickCSS are under Ferrite → Themes.");
+        note(ui, t, "Custom themes and QuickCSS are under Ferrite â†’ Themes.");
         if related(ui, t, "accessibility", "Accessibility", "Change saturation of colours, enable high-contrast mode and more") {
             self.go_settings(SettingsTab::Accessibility);
         }
@@ -2364,7 +2175,7 @@ impl RustCord {
             web(ui, t, "Show spoiler content", "On click, on servers I moderate, or always.");
         }
         soon(ui, t, "Open threads in split view", "");
-        if let Some(v) = toggle_row(ui, t, "Show user avatars", "Show a small avatar beside each name in the Compact chat display (Accessibility → Chat Message Display).", self.prefs.compact_avatars) {
+        if let Some(v) = toggle_row(ui, t, "Show user avatars", "Show a small avatar beside each name in the Compact chat display (Accessibility â†’ Chat Message Display).", self.prefs.compact_avatars) {
             self.prefs.compact_avatars = v;
             self.save_prefs();
         }
@@ -2385,7 +2196,7 @@ impl RustCord {
         section(ui, t, 3, "Chat Box");
         locked_row(ui, t, "Preview emojis, mentions and markdown syntax as you type", "", Locked::Always);
         if ready {
-            self.discord_toggle(ui, t, "convert_emoticons", "Automatically convert emoticons in your messages to emojis", "For example, when you type :) Discord will convert it to 🙂", false, true);
+            self.discord_toggle(ui, t, "convert_emoticons", "Automatically convert emoticons in your messages to emojis", "For example, when you type :) Discord will convert it to ðŸ™‚", false, true);
         }
         if let Some(v) = toggle_row(ui, t, "Spellcheck", "Underline misspelled words as you type; right-click one for corrections. Uses your Windows dictionaries.", self.prefs.spellcheck) {
             self.prefs.spellcheck = v;
@@ -2431,7 +2242,7 @@ impl RustCord {
         }
     }
 
-    /// Appearance → Typing Effects: how the message box's letters move as you
+    /// Appearance â†’ Typing Effects: how the message box's letters move as you
     /// type and what colour they are, with a box that types a sentence to show it.
     fn typing_effects(&mut self, ui: &mut Ui, t: &Theme) {
         use super::typing_fx::{self, Fx, Style};
@@ -2523,7 +2334,7 @@ impl RustCord {
             self.prefs.underline_links = v;
             self.save_prefs();
         }
-        if let Some(v) = toggle_row(ui, t, "Display Name Styles", "Enable display name styles – including font, effect and colour – across Discord.", self.prefs.name_styles) {
+        if let Some(v) = toggle_row(ui, t, "Display Name Styles", "Enable display name styles â€“ including font, effect and colour â€“ across Discord.", self.prefs.name_styles) {
             self.prefs.name_styles = v;
             self.save_prefs();
         }
@@ -2564,7 +2375,7 @@ impl RustCord {
             self.save_prefs();
             self.apply_theme();
         }
-        if let Some(v) = toggle_row(ui, t, "Sync contrast settings", "Follow Windows' contrast themes (Settings → Accessibility → Contrast themes).", self.prefs.contrast_sync) {
+        if let Some(v) = toggle_row(ui, t, "Sync contrast settings", "Follow Windows' contrast themes (Settings â†’ Accessibility â†’ Contrast themes).", self.prefs.contrast_sync) {
             self.prefs.contrast_sync = v;
             self.save_prefs();
             self.apply_theme();
@@ -2604,7 +2415,7 @@ impl RustCord {
             self.prefs.reduced_motion = v;
             self.save_prefs();
         }
-        if let Some(v) = toggle_row(ui, t, "Sync with computer setting", "Follow Windows' \"Animation effects\" switch (Settings → Accessibility → Visual effects).", self.prefs.reduced_motion_sync) {
+        if let Some(v) = toggle_row(ui, t, "Sync with computer setting", "Follow Windows' \"Animation effects\" switch (Settings â†’ Accessibility â†’ Visual effects).", self.prefs.reduced_motion_sync) {
             self.prefs.reduced_motion_sync = v;
             self.save_prefs();
         }
@@ -2668,7 +2479,7 @@ impl RustCord {
     fn system_tab(&mut self, ui: &mut Ui, t: &Theme) {
         section(ui, t, 0, "Custom Keybinds");
         note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
-        if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video → Input Mode).", self.voice_ui.prefs.push_to_talk) {
+        if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video â†’ Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
             self.voice_ui.changed();
         }
@@ -2684,7 +2495,7 @@ impl RustCord {
                     ("New line", &["SHIFT", "ENTER"]),
                     ("Mark channel as read / cancel a reply", &["ESC"]),
                     ("Pick from a mention, emoji or command list", &["TAB"]),
-                    ("Move in a mention, emoji or command list", &["↑", "↓"]),
+                    ("Move in a mention, emoji or command list", &["â†‘", "â†“"]),
                 ],
             ),
             (
@@ -2778,7 +2589,7 @@ impl RustCord {
             web(ui, t, "Automatically share my activity when joining a server", "Your activity is always shared with your friends. Share in all servers, in servers with 200 or fewer members, or in none.");
         }
         note(ui, t, "Looking for per-server controls? Open the server's menu and choose Privacy Settings.");
-        if related(ui, t, "privacy", "Data & Privacy", "Control who can see your profile info – like your bio and connected accounts.") {
+        if related(ui, t, "privacy", "Data & Privacy", "Control who can see your profile info â€“ like your bio and connected accounts.") {
             self.go_settings(SettingsTab::DataPrivacy);
             ui.data_mut(|d| d.insert_temp(jump_id(), 1usize));
         }
@@ -2852,7 +2663,7 @@ impl RustCord {
                     ui.add_space(6.0);
                     ui.label(RichText::new(format!("{} Permission{} enabled", scopes.len(), if scopes.len() == 1 { "" } else { "s" })).size(12.0).color(t.text_muted));
                     for s in &scopes {
-                        ui.label(RichText::new(format!("•  {}", scope_text(s))).size(14.0).color(t.text_normal));
+                        ui.label(RichText::new(format!("â€¢  {}", scope_text(s))).size(14.0).color(t.text_normal));
                     }
                 }
             });
@@ -2935,7 +2746,7 @@ impl RustCord {
         ui.label(
             RichText::new(
                 "Load a Vencord / BetterDiscord theme from a URL or a local .css file. Ferrite applies the theme's \
-                 colour variables (--background-primary, --text-normal, --brand-experiment, …).",
+                 colour variables (--background-primary, --text-normal, --brand-experiment, â€¦).",
             )
             .color(t.text_muted),
         );
@@ -2944,7 +2755,7 @@ impl RustCord {
         let (mut load, mut reset) = (false, false);
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 140.0).max(120.0);
-            let r = ui.add(TextEdit::singleline(&mut self.theme_input).hint_text("https://…/theme.css   or   C:\\path\\to\\theme.css").desired_width(w));
+            let r = ui.add(TextEdit::singleline(&mut self.theme_input).hint_text("https://â€¦/theme.css   or   C:\\path\\to\\theme.css").desired_width(w));
             load |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             load |= ui.add(Button::new(RichText::new("Load").color(Color32::WHITE)).fill(t.accent)).clicked();
             reset = ui.button("Reset").clicked();
@@ -2999,7 +2810,7 @@ impl RustCord {
 }
 
 impl RustCord {
-    /// Voice & Video → Camera: which camera, a test picture, and whether to
+    /// Voice & Video â†’ Camera: which camera, a test picture, and whether to
     /// preview before turning it on.
     fn camera_settings(&mut self, ui: &mut Ui, t: &Theme) {
         let ctx = ui.ctx().clone();
@@ -3009,7 +2820,7 @@ impl RustCord {
         let current = chosen.as_ref().and_then(|id| devices.iter().position(|d| &d.id == id)).unwrap_or(0);
         let mut names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
         if names.is_empty() {
-            names.push(if listing { "Looking for cameras…".to_string() } else { "No camera found".to_string() });
+            names.push(if listing { "Looking for camerasâ€¦".to_string() } else { "No camera found".to_string() });
         }
         let options: Vec<&str> = names.iter().map(String::as_str).collect();
         if let Some(i) = choice_row(ui, t, "camera_device", "Camera", "The camera Ferrite turns on in a call (the camera button in the call's controls).", &options, current) {
@@ -3040,7 +2851,7 @@ impl RustCord {
             None => {
                 let text = match &self.camera.test_error {
                     Some(e) => e.clone(),
-                    None if self.camera.testing() => "Starting your camera…".to_string(),
+                    None if self.camera.testing() => "Starting your cameraâ€¦".to_string(),
                     None => "Test your camera to see how you look.".to_string(),
                 };
                 ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), t.text_muted);
@@ -3083,7 +2894,7 @@ impl RustCord {
             ui.set_height(40.0);
             ui.label(RichText::new("Shortcut").font(crate::style::medium(16.0)).color(t.header_primary));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let b = if recording { primary_button(ui, "Press a key…") } else { secondary_button(ui, t, if key == 0 { "Record Keybind" } else { "Edit Keybind" }) };
+                let b = if recording { primary_button(ui, "Press a keyâ€¦") } else { secondary_button(ui, t, if key == 0 { "Record Keybind" } else { "Edit Keybind" }) };
                 if b.clicked() {
                     ui.data_mut(|d| d.insert_temp(rec_id, !recording));
                 }
@@ -3143,7 +2954,7 @@ impl RustCord {
                                 }
                             }
                             if self.voice_ui.devices.is_none() {
-                                ui.label(RichText::new("Looking for devices…").size(13.0).color(t.text_muted));
+                                ui.label(RichText::new("Looking for devicesâ€¦").size(13.0).color(t.text_muted));
                             }
                         });
                     });
@@ -3455,7 +3266,13 @@ fn mic_meter(ui: &mut Ui, level_db: f32, threshold_db: f32, width: f32) {
 impl RustCord {
     fn about_tab(&mut self, ui: &mut Ui, t: &Theme) {
         ui.horizontal(|ui| {
-            ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(64.0, 64.0)));
+            Frame::none()
+                .fill(Color32::from_rgb(0x11, 0x12, 0x14))
+                .rounding(16.0)
+                .inner_margin(Margin::same(6.0))
+                .show(ui, |ui| {
+                    ui.add(egui::Image::new(super::badges::ferrite_logo()).fit_to_exact_size(vec2(52.0, 52.0)));
+                });
             ui.add_space(12.0);
             ui.vertical(|ui| {
                 ui.add_space(10.0);
@@ -3499,7 +3316,7 @@ impl RustCord {
     }
 }
 
-/// Settings → About's line about updates: (title, description).
+/// Settings â†’ About's line about updates: (title, description).
 fn update_status(status: &crate::updater::Status, automatic: bool) -> (String, String) {
     use crate::updater::Status;
     let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
@@ -3546,12 +3363,12 @@ fn scope_text(scope: &str) -> String {
 }
 
 /// "19 December 2026" from an ISO-8601 time (empty if it isn't one).
-fn long_date(iso: &str) -> String {
+pub(super) fn long_date(iso: &str) -> String {
     chrono::DateTime::parse_from_rfc3339(iso).map(|d| d.with_timezone(&chrono::Local).format("%-d %B %Y").to_string()).unwrap_or_default()
 }
 
 /// An amount in a currency's smallest unit, as Discord's receipts show it.
-fn money(minor: i64, currency: &str) -> String {
+pub(super) fn money(minor: i64, currency: &str) -> String {
     let code = currency.to_ascii_uppercase();
     // (Discord's own currency: whole Orbs.)
     if code == "DISCORD_ORB" {
@@ -3564,14 +3381,14 @@ fn money(minor: i64, currency: &str) -> String {
     let value = format!("{}.{:02}", minor / 100, (minor % 100).abs());
     match code.as_str() {
         "USD" => format!("${value}"),
-        "EUR" => format!("€{value}"),
-        "GBP" => format!("£{value}"),
+        "EUR" => format!("â‚¬{value}"),
+        "GBP" => format!("Â£{value}"),
         _ => format!("{value} {code}"),
     }
 }
 
 /// Discord's subscription plans by id (its own, long-lived ids).
-fn plan_name(plan: &str) -> &'static str {
+pub(super) fn plan_name(plan: &str) -> &'static str {
     match plan {
         "511651880837840896" => "Nitro Monthly",
         "511651885459963904" => "Nitro Yearly",

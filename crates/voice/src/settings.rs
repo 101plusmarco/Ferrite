@@ -257,6 +257,41 @@ impl Processing {
         scale(frame, input_gain());
         raised
     }
+
+    /// Processes a standalone voice-message frame using the user's current voice
+    /// settings (AGC, RNNoise voice isolation, microphone volume), without AEC
+    /// since there is no far-end speaker reference.
+    pub fn apply_recording(&mut self, frame: &mut Frame) {
+        if GAIN_CONTROL.load(Ordering::Acquire) {
+            self.agc.get_or_insert_default().apply(frame);
+        } else {
+            self.agc = None;
+        }
+        if ISOLATION.load(Ordering::Acquire) {
+            const HOP: usize = nnnoiseless::DenoiseState::FRAME_SIZE;
+            let denoiser = self
+                .denoiser
+                .get_or_insert_with(nnnoiseless::DenoiseState::new);
+            let mut input = [0.0f32; HOP];
+            let mut output = [0.0f32; HOP];
+            for hop in frame.chunks_exact_mut(HOP) {
+                for (scaled, sample) in input.iter_mut().zip(hop.iter()) {
+                    *scaled = sample * 32_768.0;
+                }
+                denoiser.process_frame(&mut output, &input);
+                for (sample, denoised) in hop.iter_mut().zip(output.iter()) {
+                    *sample = if denoised.is_finite() {
+                        (denoised / 32_768.0).clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                }
+            }
+        } else {
+            self.denoiser = None;
+        }
+        scale(frame, input_gain());
+    }
 }
 
 /// One microphone or speaker device.

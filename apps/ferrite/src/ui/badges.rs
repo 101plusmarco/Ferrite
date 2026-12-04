@@ -342,45 +342,9 @@ pub fn tooltip_row(ui: &mut Ui, t: &Theme, b: &BadgeInfo) {
     });
 }
 
-/// RustCord's own badge: the app's "R".
-pub fn rustcord_icon() -> egui::ImageSource<'static> {
-    egui::ImageSource::Bytes { uri: "bytes://rustcord-badge.png".into(), bytes: egui::load::Bytes::Static(include_bytes!("../../assets/icon-256.png")) }
-}
-
-/// "3 days", "2 months", "1 year 4 months": how long ago `joined` was.
-pub fn tenure(joined: u64, now: u64) -> String {
-    let days = now.saturating_sub(joined) / 86_400;
-    let plural = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
-    match days {
-        0 => "today".to_string(),
-        1..=29 => plural(days, "day"),
-        30..=364 => plural(days / 30, "month"),
-        _ => {
-            let (years, months) = (days / 365, days % 365 / 30);
-            if months == 0 { plural(years, "year") } else { format!("{} {}", plural(years, "year"), plural(months, "month")) }
-        }
-    }
-}
-
-/// The RustCord badge's tooltip: "RustCord", "User since 13/07/26 (4 months)",
-/// and whether they're on it right now.
-pub fn rustcord_tooltip(ui: &mut Ui, t: &Theme, m: &crate::registry::Membership) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        ui.add(egui::Image::new(rustcord_icon()).fit_to_exact_size(vec2(32.0, 32.0)));
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(crate::style::bold("Ferrite").size(14.0).color(t.header_primary));
-            let now = chrono::Utc::now().timestamp().max(0) as u64;
-            let since = chrono::DateTime::from_timestamp(m.joined as i64, 0).map(|d| d.with_timezone(&chrono::Local).format("%d/%m/%y").to_string()).unwrap_or_default();
-            let held = tenure(m.joined, now);
-            let line = if held == "today" { format!("User since {since} (joined today)") } else { format!("User since {since} ({held})") };
-            ui.label(RichText::new(line).size(12.5).color(t.text_normal));
-            if m.online {
-                ui.label(RichText::new("Using Ferrite right now").size(12.5).color(Color32::from_rgb(0x43, 0xa2, 0x5a)));
-            }
-        });
-    });
+/// Ferrite's app logo (used on the About page).
+pub fn ferrite_logo() -> egui::ImageSource<'static> {
+    egui::ImageSource::Bytes { uri: "bytes://ferrite-logo.svg".into(), bytes: egui::load::Bytes::Static(include_bytes!("../../assets/ferrite.svg")) }
 }
 
 /// Discord's secondary button: mod 12 % (16 % hovered), a faint 1 px edge,

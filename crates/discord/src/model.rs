@@ -1672,6 +1672,10 @@ fn is_zero_u8(v: &u8) -> bool {
 pub struct Upload {
     pub filename: String,
     pub data: UploadData,
+    /// Voice message duration in seconds (included in attachment metadata when set).
+    pub duration_secs: Option<f64>,
+    /// Base64-encoded waveform bytes (0..=255) for voice messages.
+    pub waveform: Option<String>,
 }
 
 /// Where an upload's bytes are: in memory (a pasted picture, a preview

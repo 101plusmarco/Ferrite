@@ -1360,8 +1360,6 @@ impl RustCord {
             } else {
                 self.badges_of(user.id).map(|all| all.into_iter().filter(|b| b.owned && !b.hidden).collect())
             };
-            // RustCord's own badge (from its registry), after Discord's.
-            let rustcord = if user.bot || user.system { None } else { self.rustcord_member(user.id) };
             let tag = user.server_tag();
             // Your own full profile: a ▾ to choose which server's tag you wear.
             let pick_tag = is_me && !expandable;
@@ -1382,8 +1380,7 @@ impl RustCord {
             let badges_w = {
                 let n = badge_count.min(SHOWN) as f32;
                 let more = if badge_count > SHOWN { 22.0 } else { 0.0 };
-                let own = if rustcord.is_some() { 26.0 } else { 0.0 };
-                (n * 22.0 - 2.0).max(0.0) + more + own + if user.bot { 0.0 } else { 10.0 }
+                (n * 22.0 - 2.0).max(0.0) + more + if user.bot { 0.0 } else { 10.0 }
             };
             if user.bot && small {
                 ui.add_space(8.0);
@@ -1425,7 +1422,7 @@ impl RustCord {
                         text(ui, pr.to_string(), 2.0).on_hover_text("Pronouns");
                     }
                     // (Your account card keeps its chips on their own row.)
-                    if kind == CardKind::Account && (tag.is_some() || !badges.is_empty() || rustcord.is_some() || user.bot || user.system) {
+                    if kind == CardKind::Account && (tag.is_some() || !badges.is_empty() || user.bot || user.system) {
                         ui.end_row();
                     }
                     if let Some((tag, badge)) = tag {
@@ -1447,20 +1444,11 @@ impl RustCord {
                     if kind == CardKind::Account {
                         super::bot_badge(ui, t, &user);
                     }
-                    if !badges.is_empty() || rustcord.is_some() {
+                    if !badges.is_empty() {
                         // (A frame doesn't wrap by itself: start the next row when it won't fit.)
                         if ui.cursor().left() > ui.max_rect().left() + 1.0 && ui.available_size_before_wrap().x < badges_w {
                             ui.end_row();
                         }
-                        let rustcord_badge = |ui: &mut Ui| {
-                            if let Some(m) = &rustcord {
-                                if ui.cursor().left() > ui.max_rect().left() + 1.0 {
-                                    ui.add_space(4.0);
-                                }
-                                let r = ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(20.0, 20.0)).rounding(5.0).sense(Sense::hover()));
-                                r.on_hover_ui(|ui| super::badges::rustcord_tooltip(ui, t, m));
-                            }
-                        };
                         // (Discord's chip starts 1 px left of what's in the row.)
                         if !user.bot {
                             ui.add_space(-1.0);
@@ -1496,7 +1484,6 @@ impl RustCord {
                                             out.badges = Some((badges.clone(), 0));
                                         }
                                     }
-                                    rustcord_badge(ui);
                                     return;
                                 }
                                 for (i, b) in badges.iter().take(SHOWN).enumerate() {
@@ -1527,7 +1514,6 @@ impl RustCord {
                                         out.badges = Some((badges.clone(), SHOWN));
                                     }
                                 }
-                                rustcord_badge(ui);
                             });
                         });
                     }

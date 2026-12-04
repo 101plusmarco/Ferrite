@@ -1,7 +1,7 @@
 //! egui rendering. Each submodule adds `impl RustCord` blocks.
 
 mod call;
-mod chat;
+pub mod chat;
 mod chat_placeholder;
 pub mod emoji_frecency;
 mod compose_tools;
@@ -25,6 +25,8 @@ pub mod process_viewer;
 mod profile;
 pub use profile::ProfileMore;
 mod profile_effect;
+mod billing_settings;
+mod profile_settings;
 mod profile_theme;
 mod server;
 mod server_settings;
@@ -449,7 +451,7 @@ impl RustCord {
         self.add_server_ui(ctx);
         self.badges_ui(ctx);
         self.fetch_wanted_badges();
-        self.fetch_wanted_registry();
+
         self.media_viewer_ui(ctx);
         self.camera_confirm_ui(ctx);
         self.video_fullscreen_ui(ctx);
@@ -468,7 +470,7 @@ impl RustCord {
             return;
         }
         let in_guild_text = self.current_guild.is_some()
-            && self.current_channel.and_then(|c| self.store.channels.get(&c)).is_some_and(|c| channel_kind::is_text(c.kind));
+            && self.current_channel.and_then(|c| self.store.channels.get(&c)).is_some_and(|c| c.guild_id.is_some() && channel_kind::is_text(c.kind));
         let group = self.current_channel.filter(|c| self.store.channels.get(c).is_some_and(|c| c.kind == channel_kind::GROUP_DM));
         let ctx = ui.ctx().clone();
         if let Some(ch) = group.filter(|_| self.show_group_members) {

@@ -5,7 +5,6 @@ mod app;
 mod cache;
 mod clipboard;
 mod quest_video;
-mod registry;
 mod rpc;
 mod tray;
 mod voice_call;

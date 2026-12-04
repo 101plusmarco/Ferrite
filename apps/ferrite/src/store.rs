@@ -1044,17 +1044,21 @@ impl Store {
         dms.into_iter().map(|c| c.id).collect()
     }
 
-    /// Favourited server channels we can still see (the Favourites server).
+    /// Favourited channels and DMs we can still see (the Favourites server).
     pub fn favorite_channels(&self) -> Vec<&discord::settings_proto::Favorite> {
         self.favorites
             .channels
             .iter()
-            .filter(|f| f.category || self.channels.get(&f.id).is_some_and(|c| c.guild_id.is_some() && self.can_view(c)))
+            .filter(|f| !f.category && self.channels.get(&f.id).is_some_and(|c| c.guild_id.is_none() || self.can_view(c)))
             .collect()
     }
 
+    pub fn is_favorite(&self, ch: Id) -> bool {
+        self.favorites.channels.iter().any(|f| !f.category && f.id == ch)
+    }
+
     pub fn has_favorites_server(&self) -> bool {
-        self.favorites.guild_visible != Some(false) && self.favorite_channels().iter().any(|f| !f.category)
+        self.favorites.guild_visible != Some(false)
     }
 
     pub fn first_text_channel(&self, guild: Option<Id>) -> Option<Id> {
@@ -1655,7 +1659,7 @@ impl Store {
 
     /// Insert a live message. Ignored (returns false) if the channel's history
     /// hasn't been loaded yet, so we never show a channel with a gap.
-    pub fn insert_message(&mut self, m: Message) -> bool {
+    pub fn insert_message(&mut self, mut m: Message) -> bool {
         // Messages from channels that aren't open (or detached on old history) are ignored.
         let Some(cm) = self.messages.get_mut(&m.channel_id).filter(|cm| cm.loaded && !cm.viewing_history) else {
             return false;
@@ -1665,9 +1669,32 @@ impl Store {
         if let Some(nonce) = m.nonce_string() {
             cm.list.retain(|x| !(x.meta.pending && x.nonce_string().as_deref() == Some(nonce.as_str())));
         }
-        match cm.list.binary_search_by_key(&m.id, |x| x.id) {
-            Ok(i) => cm.list[i] = m,
-            Err(i) => cm.list.insert(i, m),
+        if m.meta.pending {
+            // Keep pending messages strictly at the bottom even if our local clock
+            // lags behind Discord's server clock.
+            if let Some(last) = cm.list.last() {
+                if m.id <= last.id {
+                    m.id = Id(last.id.0.saturating_add(1));
+                }
+            }
+            cm.list.push(m);
+        } else {
+            let confirmed_end = cm.list.iter().position(|x| x.meta.pending).unwrap_or(cm.list.len());
+            match cm.list[..confirmed_end].binary_search_by_key(&m.id, |x| x.id) {
+                Ok(i) => cm.list[i] = m,
+                Err(i) => cm.list.insert(i, m),
+            }
+            // Keep trailing pending messages strictly ascending after all confirmed messages
+            // so `cm.list` remains sorted by `id` and pending messages never jump above sent ones.
+            let mut prev_id = cm.list.iter().take_while(|x| !x.meta.pending).last().map(|x| x.id.0).unwrap_or(0);
+            for x in cm.list.iter_mut() {
+                if x.meta.pending {
+                    if x.id.0 <= prev_id {
+                        x.id = Id(prev_id.saturating_add(1));
+                    }
+                    prev_id = x.id.0;
+                }
+            }
         }
         // Bounded, but today's messages always stay.
         if cm.list.len() > MAX_MESSAGES_PER_CHANNEL {
@@ -2155,5 +2182,45 @@ mod tests {
         store.message_ack(&json!({ "channel_id": "11", "message_id": "30", "mention_count": 1, "manual": true }));
         assert_eq!(store.read_states[&ch].last_read, Some(Id(30)));
         assert_eq!(store.read_states[&ch].mentions, 1);
+    }
+
+    #[test]
+    fn rapid_pending_messages_stay_below_confirmed_messages() {
+        let mut store = Store::default();
+        let ch = Id(10);
+        store.messages.entry(ch).or_default().loaded = true;
+        let mk = |id: u64, content: &str, nonce: &str, pending: bool| Message {
+            id: Id(id),
+            channel_id: ch,
+            content: content.into(),
+            nonce: Some(Value::String(nonce.into())),
+            meta: discord::model::LocalMeta { pending, ..Default::default() },
+            ..Default::default()
+        };
+        // Local clock (1000, 1001) lags behind Discord's server snowflakes (2000, 2500).
+        store.insert_message(mk(1000, "first", "n1", true));
+        store.insert_message(mk(1001, "second", "n2", true));
+        // Server confirms "first" with a snowflake ahead of our local clock.
+        store.insert_message(mk(2000, "first", "n1", false));
+        let texts: Vec<&str> = store.messages[&ch].list.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["first", "second"]);
+        assert!(store.messages[&ch].list.windows(2).all(|w| w[0].id < w[1].id));
+
+        // User sends "third" quickly while "second" is still pending, still with lagging clock.
+        store.insert_message(mk(1002, "third", "n3", true));
+        let texts: Vec<&str> = store.messages[&ch].list.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["first", "second", "third"]);
+        assert!(store.messages[&ch].list.windows(2).all(|w| w[0].id < w[1].id));
+
+        // Server confirms "second" (2500) then "third" (2600).
+        store.insert_message(mk(2500, "second", "n2", false));
+        let texts: Vec<&str> = store.messages[&ch].list.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["first", "second", "third"]);
+        assert!(store.messages[&ch].list.windows(2).all(|w| w[0].id < w[1].id));
+
+        store.insert_message(mk(2600, "third", "n3", false));
+        let texts: Vec<&str> = store.messages[&ch].list.iter().map(|m| m.content.as_str()).collect();
+        assert_eq!(texts, ["first", "second", "third"]);
+        assert!(store.messages[&ch].list.windows(2).all(|w| w[0].id < w[1].id));
     }
 }

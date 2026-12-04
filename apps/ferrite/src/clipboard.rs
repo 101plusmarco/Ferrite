@@ -5,6 +5,7 @@
 
 use eframe::egui;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What a paste brings in.
 pub enum Clip {
@@ -14,10 +15,24 @@ pub enum Clip {
     Image(Vec<u8>),
 }
 
+/// Open the clipboard with a couple of brief retries in case another app
+/// (e.g. Snipping Tool right after a screenshot) still holds the Windows lock.
+fn open_clipboard() -> Option<arboard::Clipboard> {
+    for attempt in 0..3 {
+        if let Ok(cb) = arboard::Clipboard::new() {
+            return Some(cb);
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(6));
+        }
+    }
+    None
+}
+
 /// The clipboard's contents, files and pictures first (Discord uploads
 /// those rather than pasting any text that came with them).
 pub fn read() -> Option<Clip> {
-    let mut cb = arboard::Clipboard::new().ok()?;
+    let mut cb = open_clipboard()?;
     if let Ok(files) = cb.get().file_list() {
         if !files.is_empty() {
             return Some(Clip::Files(files));
@@ -43,21 +58,59 @@ fn encode_png(width: usize, height: usize, rgba: Vec<u8>) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+#[cfg(windows)]
+fn win_paste_combo_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
+    let down = |vk: i32| unsafe { (GetKeyState(vk) as u16) & 0x8000 != 0 };
+    let ctrl = down(0x11); // VK_CONTROL
+    let alt = down(0x12); // VK_MENU
+    let shift = down(0x10); // VK_SHIFT
+    let v = down(0x56); // VK_V
+    let ins = down(0x2D); // VK_INSERT
+    (ctrl && !alt && v) || (shift && !ctrl && !alt && ins)
+}
+
 /// Ctrl+V / Cmd+V or Shift+Insert pressed while the window is focused.
+///
+/// egui-winit 0.29 swallows `Ctrl+V` key-down whenever the clipboard holds no
+/// text (like a screenshot or copied image), so on Windows we also watch the
+/// thread-local key state (`GetKeyState`) on the repaint that winit triggers.
 pub fn paste_pressed(ctx: &egui::Context) -> bool {
-    ctx.input(|i| {
-        i.focused
-            && i.events.iter().any(|e| match e {
-                egui::Event::Paste(_) => true,
-                egui::Event::Key { key: egui::Key::V, pressed: true, repeat: false, modifiers, .. } => {
-                    modifiers.command && !modifiers.alt
-                }
-                egui::Event::Key { key: egui::Key::Insert, pressed: true, repeat: false, modifiers, .. } => {
-                    modifiers.shift && !modifiers.command && !modifiers.alt
-                }
-                _ => false,
-            })
-    })
+    static WAS_DOWN: AtomicBool = AtomicBool::new(false);
+    let focused = ctx.input(|i| i.focused);
+    if !focused {
+        WAS_DOWN.store(false, Ordering::Relaxed);
+        return false;
+    }
+
+    #[cfg(windows)]
+    let win_edge = {
+        let now_down = win_paste_combo_down();
+        let prev = WAS_DOWN.swap(now_down, Ordering::Relaxed);
+        now_down && !prev
+    };
+    #[cfg(not(windows))]
+    let win_edge = false;
+
+    let egui_ev = ctx.input(|i| {
+        i.events.iter().any(|e| match e {
+            egui::Event::Paste(_) => true,
+            egui::Event::Key { key: egui::Key::V, pressed: true, repeat: false, modifiers, .. } => {
+                modifiers.command && !modifiers.alt
+            }
+            egui::Event::Key { key: egui::Key::Insert, pressed: true, repeat: false, modifiers, .. } => {
+                modifiers.shift && !modifiers.command && !modifiers.alt
+            }
+            // Non-Windows fallback when egui-winit swallows Ctrl+V press on an image clipboard.
+            #[cfg(not(windows))]
+            egui::Event::Key { key: egui::Key::V, pressed: false, modifiers, .. } => {
+                modifiers.command && !modifiers.alt
+            }
+            _ => false,
+        })
+    });
+
+    win_edge || egui_ev
 }
 
 #[cfg(test)]
