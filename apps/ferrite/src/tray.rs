@@ -7,7 +7,7 @@
 //! (plain Win32: Shell_NotifyIcon, TrackPopupMenu); picks reach the app over a
 //! channel and wake it.
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use std::sync::mpsc::Receiver;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,20 +88,66 @@ pub enum Badge {
 }
 
 #[cfg(target_os = "linux")]
-#[allow(deprecated)]
 mod linux_tray {
     use super::TrayAction;
     use gtk::gdk_pixbuf::prelude::PixbufLoaderExt;
+    use gtk::glib::translate::ToGlibPtr;
     use gtk::prelude::*;
     use std::cell::RefCell;
+    use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
     use std::sync::mpsc::{Receiver, Sender};
 
+    extern "C" {
+        fn gtk_status_icon_new() -> *mut c_void;
+        fn gtk_status_icon_set_from_pixbuf(icon: *mut c_void, pixbuf: *mut c_void);
+        fn gtk_status_icon_set_tooltip_text(icon: *mut c_void, text: *const c_char);
+        fn gtk_status_icon_set_visible(icon: *mut c_void, visible: c_int);
+        fn g_object_unref(obj: *mut c_void);
+        fn g_signal_connect_data(
+            instance: *mut c_void,
+            detailed_signal: *const c_char,
+            c_handler: *const c_void,
+            data: *mut c_void,
+            destroy_data: Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>,
+            connect_flags: c_uint,
+        ) -> c_ulong;
+    }
+
+    struct ActivateCtx {
+        tx: Sender<TrayAction>,
+        ctx: eframe::egui::Context,
+    }
+
+    struct TrayHandle {
+        icon: *mut c_void,
+        _menu: gtk::Menu,
+    }
+
+    unsafe extern "C" fn on_activate(_icon: *mut c_void, data: *mut c_void) {
+        let cb = &*(data as *const ActivateCtx);
+        let _ = cb.tx.send(TrayAction::Open);
+        cb.ctx.request_repaint();
+    }
+
+    unsafe extern "C" fn on_popup_menu(_icon: *mut c_void, button: c_uint, activate_time: c_uint, data: *mut c_void) {
+        let menu = &*(data as *const gtk::Menu);
+        menu.popup_easy(button, activate_time);
+    }
+
+    unsafe extern "C" fn drop_box<T>(data: *mut c_void, _closure: *mut c_void) {
+        drop(Box::from_raw(data as *mut T));
+    }
+
     thread_local! {
-        static TRAY: RefCell<Option<(gtk::StatusIcon, gtk::Menu)>> = const { RefCell::new(None) };
+        static TRAY: RefCell<Option<TrayHandle>> = const { RefCell::new(None) };
     }
 
     pub fn start(ctx: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
         if !crate::linux::is_ready() {
+            return None;
+        }
+        let icon = unsafe { gtk_status_icon_new() };
+        if icon.is_null() {
             return None;
         }
         let (tx, rx) = std::sync::mpsc::channel();
@@ -110,15 +156,18 @@ mod linux_tray {
             ctx.request_repaint();
         };
 
-        let icon = gtk::StatusIcon::new();
         let loader = gtk::gdk_pixbuf::PixbufLoader::new();
         if loader.write(include_bytes!("../assets/icon-256.png")).is_ok() && loader.close().is_ok() {
             if let Some(pb) = loader.pixbuf() {
-                icon.set_from_pixbuf(Some(&pb));
+                unsafe {
+                    gtk_status_icon_set_from_pixbuf(icon, pb.to_glib_none().0 as *mut c_void);
+                }
             }
         }
-        icon.set_tooltip_text(Some("Ferrite"));
-        icon.set_visible(true);
+        unsafe {
+            gtk_status_icon_set_tooltip_text(icon, b"Ferrite\0".as_ptr() as *const c_char);
+            gtk_status_icon_set_visible(icon, 1);
+        }
 
         let menu = gtk::Menu::new();
         let add_item = |label: &str, action: TrayAction| {
@@ -137,26 +186,40 @@ mod linux_tray {
         add_item("Quit", TrayAction::Quit);
         menu.show_all();
 
-        {
-            let tx = tx.clone();
-            let ctx = ctx.clone();
-            icon.connect_activate(move |_| send(&tx, &ctx, TrayAction::Open));
-        }
-        {
-            let menu_popup = menu.clone();
-            icon.connect_popup_menu(move |_, button, activate_time| {
-                menu_popup.popup_easy(button, activate_time);
-            });
+        let activate_data = Box::into_raw(Box::new(ActivateCtx { tx: tx.clone(), ctx: ctx.clone() })) as *mut c_void;
+        let popup_data = Box::into_raw(Box::new(menu.clone())) as *mut c_void;
+        let activate_fn: unsafe extern "C" fn(*mut c_void, *mut c_void) = on_activate;
+        let popup_fn: unsafe extern "C" fn(*mut c_void, c_uint, c_uint, *mut c_void) = on_popup_menu;
+        unsafe {
+            g_signal_connect_data(
+                icon,
+                b"activate\0".as_ptr() as *const c_char,
+                activate_fn as *const c_void,
+                activate_data,
+                Some(drop_box::<ActivateCtx>),
+                0,
+            );
+            g_signal_connect_data(
+                icon,
+                b"popup-menu\0".as_ptr() as *const c_char,
+                popup_fn as *const c_void,
+                popup_data,
+                Some(drop_box::<gtk::Menu>),
+                0,
+            );
         }
 
-        TRAY.with(|slot| *slot.borrow_mut() = Some((icon, menu)));
+        TRAY.with(|slot| *slot.borrow_mut() = Some(TrayHandle { icon, _menu: menu }));
         Some(rx)
     }
 
     pub fn remove() {
         TRAY.with(|slot| {
-            if let Some((icon, _)) = slot.borrow_mut().take() {
-                icon.set_visible(false);
+            if let Some(h) = slot.borrow_mut().take() {
+                unsafe {
+                    gtk_status_icon_set_visible(h.icon, 0);
+                    g_object_unref(h.icon);
+                }
             }
         });
     }
