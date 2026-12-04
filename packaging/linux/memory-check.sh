@@ -10,10 +10,10 @@
 # renderer's pictures and compiled shaders sit in RustCord's own memory:
 # compare these runs with each other, not with a desktop's figures.
 #
-# Usage: memory-check.sh [path to rustcord] [seconds to watch]
+# Usage: memory-check.sh [path to ferrite] [seconds to watch]
 set -eu
 
-exe="${1:-target/release/rustcord}"
+exe="${1:-target/release/ferrite}"
 secs="${2:-75}"
 
 home=$(mktemp -d)
@@ -88,10 +88,10 @@ echo "$mappings"
     echo "</details>"
 } >>"$summary"
 
-# RustCord's own view: the glyph atlas, image caches and allocator figures.
-log=$(find "$home" -name 'rustcord*.log' | head -n 1)
+# Ferrite's own view: the glyph atlas, image caches and allocator figures.
+log=$(find "$home" -name 'ferrite*.log' | head -n 1)
 if [ -n "$log" ]; then
     echo
-    echo "RustCord's log:"
+    echo "Ferrite's log:"
     grep -E 'startup:|perf:|memory:|linux:|fonts:' "$log" | sed -e 's/per frame: [^;]*; //' | tail -n 12
 fi
