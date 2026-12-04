@@ -13,5 +13,5 @@ pub mod settings_proto;
 pub mod shape;
 pub mod spotify;
 
-pub use http::Http;
+pub use http::{Http, SearchParams};
 pub use model::*;

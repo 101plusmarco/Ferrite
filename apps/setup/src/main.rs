@@ -12,26 +12,26 @@
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("RustCord's installer is for Windows.");
+    eprintln!("Ferrite's installer is for Windows.");
 }
 
 #[cfg(all(windows, not(has_payload)))]
 fn main() {
-    rustcord_setup::error("This installer has no RustCord inside it", "Build it with build-installer.cmd, which builds RustCord and the uninstaller first and packs them into the installer.");
+    ferrite_setup::error("This installer has no Ferrite inside it", "Build it with build-installer.cmd, which builds Ferrite and the uninstaller first and packs them into the installer.");
     std::process::exit(2);
 }
 
 #[cfg(all(windows, has_payload))]
 mod setup {
-    use rustcord_setup::*;
+    use ferrite_setup::*;
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
-    /// The programs to install, gzip-compressed by rustcord-pack.
-    const RUSTCORD_GZ: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/release/rustcord.exe.gz"));
-    const UNINSTALL_GZ: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/release/rustcord-uninstall.exe.gz"));
+    /// The programs to install, gzip-compressed by ferrite-pack.
+    const RUSTCORD_GZ: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/release/ferrite.exe.gz"));
+    const UNINSTALL_GZ: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/release/ferrite-uninstall.exe.gz"));
 
     /// How large a .gz file's contents are (its last four bytes say).
     fn unpacked_len(gz: &[u8]) -> u64 {
@@ -119,7 +119,7 @@ mod setup {
                 }
             }
             let size_kb = ((unpacked_len(RUSTCORD_GZ) + unpacked_len(UNINSTALL_GZ)) / 1024) as u32;
-            register_uninstaller(dir, size_kb).map_err(|e| Failure::Error(format!("Couldn't add RustCord to Installed apps: {e}")))?;
+            register_uninstaller(dir, size_kb).map_err(|e| Failure::Error(format!("Couldn't add Ferrite to Installed apps: {e}")))?;
             refresh_icons();
             job.progress.store(1000, Ordering::Relaxed);
             Ok(())
@@ -169,7 +169,7 @@ mod setup {
             let (heading, text, go) = if self.updating {
                 let running = if running_from(&self.dir).is_empty() { "" } else { "
 
-RustCord is open: it is closed first." };
+Ferrite is open: it is closed first." };
                 let kept = "Your settings and login are kept.";
                 // What is there now decides what this is: an update, the same
                 // version again, or (worth a warning) a step back.

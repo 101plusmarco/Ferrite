@@ -21,13 +21,13 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "CompanyName", "RustCord"
+      VALUE "CompanyName", "Ferrite"
       VALUE "FileDescription", "{description}"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "{bin}"
-      VALUE "LegalCopyright", "Copyright (c) RustCord contributors"
+      VALUE "LegalCopyright", "Copyright (c) Ferrite & RustCord contributors"
       VALUE "OriginalFilename", "{bin}.exe"
-      VALUE "ProductName", "RustCord"
+      VALUE "ProductName", "Ferrite"
       VALUE "ProductVersion", "{version}"
     END
   END
@@ -37,7 +37,7 @@ BEGIN
   END
 END
 "#,
-        icon = path(&manifest_dir.join("../rustcord/assets/rustcord.ico")),
+        icon = path(&manifest_dir.join("../ferrite/assets/ferrite-logo.ico")),
         manifest = path(&manifest_dir.join("setup.manifest")),
     );
     let file = out.join(format!("{bin}.rc"));
@@ -51,12 +51,12 @@ END
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=setup.manifest");
-    println!("cargo:rerun-if-changed=../rustcord/assets/rustcord.ico");
+    println!("cargo:rerun-if-changed=../ferrite/assets/ferrite-logo.ico");
     let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default());
-        resources(&out, &manifest_dir, "rustcord-setup", "RustCord Setup");
-        resources(&out, &manifest_dir, "rustcord-uninstall", "RustCord Uninstaller");
+        resources(&out, &manifest_dir, "ferrite-setup", "Ferrite Setup");
+        resources(&out, &manifest_dir, "ferrite-uninstall", "Ferrite Uninstaller");
         // Windows looks for a program's DLLs in the program's own folder first. An
         // installer runs from Downloads, where anything may have been saved next
         // to it under a system DLL's name: have the DLLs this program links to
@@ -76,7 +76,7 @@ fn main() {
     let release = manifest_dir.join("..").join("..").join("target").join("release");
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let mut complete = true;
-    for name in ["rustcord.exe", "rustcord-uninstall.exe"] {
+    for name in ["ferrite.exe", "ferrite-uninstall.exe"] {
         let (program, packed) = (release.join(name), release.join(format!("{name}.gz")));
         println!("cargo:rerun-if-changed={}", program.display());
         println!("cargo:rerun-if-changed={}", packed.display());

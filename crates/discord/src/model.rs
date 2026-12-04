@@ -1146,9 +1146,20 @@ pub struct Attachment {
     /// The picture's description (alt text), when its sender wrote one.
     #[serde(default)]
     pub description: Option<String>,
+    /// Voice message length in seconds.
+    #[serde(default)]
+    pub duration_secs: Option<f64>,
+    /// Base64-encoded waveform amplitudes (0..=255) for voice messages.
+    #[serde(default)]
+    pub waveform: Option<String>,
 }
 
 impl Attachment {
+    pub fn is_voice_message(&self) -> bool {
+        self.waveform.is_some()
+            || (self.duration_secs.is_some() && self.filename.eq_ignore_ascii_case("voice-message.ogg"))
+    }
+
     pub fn is_image(&self) -> bool {
         match &self.content_type {
             Some(ct) => ct.starts_with("image/"),

@@ -175,7 +175,7 @@ mod tests {
     /// and checks what hinting is for: whole-pixel letter heights.
     #[test]
     fn hinted_glyphs() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../apps/rustcord/fonts/rrsans/rrsans.ttf");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../apps/ferrite/fonts/rrsans/rrsans.ttf");
         let Ok(bytes) = std::fs::read(path) else { return };
         let data: &'static [u8] = Box::leak(bytes.into_boxed_slice());
         let hinted = Hinted::new(data, 0, 16.0).expect("gg sans is hinted");

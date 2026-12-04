@@ -2103,6 +2103,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrite"
+version = "0.4.39"
+dependencies = [
+ "arboard",
+ "base64 0.22.1",
+ "bytemuck",
+ "chacha20poly1305",
+ "chrono",
+ "directories",
+ "discord",
+ "eframe",
+ "egui_extras",
+ "embed-resource",
+ "env_logger",
+ "flate2",
+ "gtk",
+ "image",
+ "keyring",
+ "libc",
+ "libmimalloc-sys",
+ "log",
+ "memmap2",
+ "mimalloc",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "rand 0.8.8",
+ "raw-window-handle",
+ "rencord",
+ "reqwest",
+ "rfd",
+ "rodio",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thumbhash",
+ "tiny-skia",
+ "tokio",
+ "url",
+ "voice",
+ "webview2-com",
+ "windows 0.58.0",
+ "windows-sys 0.59.0",
+ "winit",
+ "wry",
+]
+
+[[package]]
+name = "ferrite-setup"
+version = "0.4.39"
+dependencies = [
+ "embed-resource",
+ "flate2",
+ "windows 0.58.0",
+]
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5502,63 +5559,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
-]
-
-[[package]]
-name = "rustcord"
-version = "0.4.39"
-dependencies = [
- "arboard",
- "base64 0.22.1",
- "bytemuck",
- "chacha20poly1305",
- "chrono",
- "directories",
- "discord",
- "eframe",
- "egui_extras",
- "embed-resource",
- "env_logger",
- "flate2",
- "gtk",
- "image",
- "keyring",
- "libc",
- "libmimalloc-sys",
- "log",
- "memmap2",
- "mimalloc",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "rand 0.8.8",
- "raw-window-handle",
- "rencord",
- "reqwest",
- "rfd",
- "rodio",
- "serde",
- "serde_json",
- "sha2",
- "thumbhash",
- "tiny-skia",
- "tokio",
- "url",
- "voice",
- "webview2-com",
- "windows 0.58.0",
- "windows-sys 0.59.0",
- "winit",
- "wry",
-]
-
-[[package]]
-name = "rustcord-setup"
-version = "0.4.39"
-dependencies = [
- "embed-resource",
- "flate2",
- "windows 0.58.0",
 ]
 
 [[package]]

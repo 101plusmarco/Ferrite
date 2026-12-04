@@ -16,13 +16,13 @@ node_modules/
 /trailer/
 /free-disk-space.cmd
 rustcord.exe.keep
-/apps/rustcord/fonts/discord-icons-src/fontenv/
+/apps/ferrite/fonts/discord-icons-src/fontenv/
 
-# gg sans weights RustCord doesn't build in (build.rs lists the ones it does).
-/apps/rustcord/fonts/rrsans/rrsansextrabold*.ttf
-/apps/rustcord/fonts/rrsans/rrsansmediumitalic.ttf
-/apps/rustcord/fonts/rrsans/rrsansmonobold.ttf
-/apps/rustcord/fonts/rrsans/rrsanssemibolditalic.ttf
+# gg sans weights Ferrite doesn't build in (build.rs lists the ones it does).
+/apps/ferrite/fonts/rrsans/rrsansextrabold*.ttf
+/apps/ferrite/fonts/rrsans/rrsansmediumitalic.ttf
+/apps/ferrite/fonts/rrsans/rrsansmonobold.ttf
+/apps/ferrite/fonts/rrsans/rrsanssemibolditalic.ttf
 
 # Left over from downloading a crate to vendor it.
 /crates/vendor/*/.cargo-ok

@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=RustCord
+Name=Ferrite
 GenericName=Discord Client
 Comment=A lightweight, native Discord client
-Exec=rustcord
-Icon=rustcord
+Exec=ferrite
+Icon=ferrite
 Terminal=false
 Categories=Network;InstantMessaging;Chat;
-StartupWMClass=rustcord
+StartupWMClass=ferrite

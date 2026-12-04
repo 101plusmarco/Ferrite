@@ -15,7 +15,7 @@ fn main() {}
 
 #[cfg(windows)]
 fn main() {
-    use rustcord_setup::*;
+    use ferrite_setup::*;
     const REMOVE: i32 = 100;
     system_dlls_only();
     let opts = Options::from_args();
@@ -27,7 +27,7 @@ fn main() {
         let Some(dir) = me.parent().map(|p| p.to_path_buf()) else { std::process::exit(1) };
         let mut delete_data = opts.delete_data;
         if !opts.silent {
-            let running = if running_from(&dir).is_empty() { "" } else { "\n\nRustCord is open: it is closed first." };
+            let running = if running_from(&dir).is_empty() { "" } else { "\n\nFerrite is open: it is closed first." };
             let page = Page::new(Icon::App, format!("Remove {APP}?"), format!("This removes {APP} and its shortcuts from this computer.{running}"))
                 .button(REMOVE, "Remove")
                 .button(CANCEL, "Cancel")
@@ -43,7 +43,7 @@ fn main() {
         if delete_data {
             log_out_everywhere(&dir);
         }
-        let temp = std::env::temp_dir().join(format!("rustcord-uninstall-{}.exe", std::process::id()));
+        let temp = std::env::temp_dir().join(format!("ferrite-uninstall-{}.exe", std::process::id()));
         if let Err(e) = std::fs::copy(&me, &temp) {
             if !opts.silent {
                 error(&format!("{APP} wasn't removed"), &format!("Couldn't start removing it: {e}"));

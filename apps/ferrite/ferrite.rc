@@ -1,0 +1,35 @@
+// The .exe's icon (Explorer, pinned taskbar, shortcuts) and application manifest.
+1 ICON "@ICON@"
+1 24 "@MANIFEST@"
+
+// Version information. Task Manager, "Open with" and the taskbar show the
+// FileDescription as the program's name: "RustCord", not "rustcord.exe".
+// (build.rs fills in @ICON@, @MANIFEST@, @VERSION@ and @VERSION_COMMAS@ from Cargo.)
+1 VERSIONINFO
+FILEVERSION @VERSION_COMMAS@
+PRODUCTVERSION @VERSION_COMMAS@
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Ferrite"
+            VALUE "FileDescription", "Ferrite"
+            VALUE "ProductName", "Ferrite"
+            VALUE "InternalName", "ferrite"
+            VALUE "OriginalFilename", "ferrite.exe"
+            VALUE "LegalCopyright", "Copyright (c) Ferrite & RustCord contributors"
+            VALUE "FileVersion", "@VERSION@"
+            VALUE "ProductVersion", "@VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

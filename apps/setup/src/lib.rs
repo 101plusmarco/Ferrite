@@ -29,14 +29,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowThreadProcessId, LoadIconW, PostMessageW, SendMessageW, WM_APP, WM_CLOSE,
 };
 
-pub const APP: &str = "RustCord";
+pub const APP: &str = "Ferrite";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const EXE: &str = "rustcord.exe";
-pub const UNINSTALLER: &str = "rustcord-uninstall.exe";
-const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustCord";
-/// What the installer and RustCord both read: `AutoUpdate` (a DWORD, 0 = off;
+pub const EXE: &str = "ferrite.exe";
+pub const UNINSTALLER: &str = "ferrite-uninstall.exe";
+const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Ferrite";
+/// What the installer and Ferrite both read: `AutoUpdate` (a DWORD, 0 = off;
 /// missing = on).
-const SETTINGS_KEY: &str = "Software\\RustCord";
+const SETTINGS_KEY: &str = "Software\\Ferrite";
 const AUTO_UPDATE: &str = "AutoUpdate";
 
 /// Command-line switches both programs understand.
@@ -122,11 +122,11 @@ pub fn default_dir() -> Option<PathBuf> {
 }
 
 pub fn start_menu_link() -> Option<PathBuf> {
-    known_folder(&FOLDERID_Programs).map(|p| p.join("RustCord.lnk"))
+    known_folder(&FOLDERID_Programs).map(|p| p.join("Ferrite.lnk"))
 }
 
 pub fn desktop_link() -> Option<PathBuf> {
-    known_folder(&FOLDERID_Desktop).map(|p| p.join("RustCord.lnk"))
+    known_folder(&FOLDERID_Desktop).map(|p| p.join("Ferrite.lnk"))
 }
 
 /// A shortcut (.lnk) at `link` to `target`, starting in the target's folder.
@@ -139,7 +139,7 @@ pub fn create_shortcut(link: &Path, target: &Path) -> Result<(), String> {
         if let Some(dir) = target.parent() {
             sl.SetWorkingDirectory(&wide(dir)).map_err(|e| e.to_string())?;
         }
-        sl.SetDescription(&HSTRING::from("RustCord: a native Discord client")).map_err(|e| e.to_string())?;
+        sl.SetDescription(&HSTRING::from("Ferrite: a native Discord client")).map_err(|e| e.to_string())?;
         sl.SetIconLocation(&wide(target), 0).map_err(|e| e.to_string())?;
         let file: IPersistFile = sl.cast().map_err(|e| e.to_string())?;
         file.Save(&wide(link), true).map_err(|e| e.to_string())
@@ -173,7 +173,7 @@ pub fn register_uninstaller(dir: &Path, size_kb: u32) -> Result<(), String> {
     let strings = [
         ("DisplayName", APP.to_string()),
         ("DisplayVersion", VERSION.to_string()),
-        ("Publisher", "RustCord".to_string()),
+        ("Publisher", "Ferrite".to_string()),
         ("DisplayIcon", format!("{},0", exe.display())),
         ("InstallLocation", dir.display().to_string()),
         ("UninstallString", format!("\"{}\"", uninstall.display())),
@@ -315,7 +315,7 @@ pub fn close_running(dir: &Path) -> bool {
         }
         let mut class = [0u16; 64];
         let clen = GetClassNameW(hwnd, &mut class) as usize;
-        let msg = if String::from_utf16_lossy(&class[..clen]) == "RustCordTrayWindow" { WM_APP + 10 } else { WM_CLOSE };
+        let msg = if String::from_utf16_lossy(&class[..clen]) == "FerriteTrayWindow" { WM_APP + 10 } else { WM_CLOSE };
         let _ = PostMessageW(hwnd, msg, WPARAM(0), LPARAM(0));
         BOOL(1)
     }
@@ -382,7 +382,7 @@ pub fn clean_stale_temp_uninstallers(except: Option<&Path>) {
             continue;
         }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        if name.starts_with("rustcord-uninstall-") && name.ends_with(".exe") {
+        if name.starts_with("ferrite-uninstall-") && name.ends_with(".exe") {
             let _ = std::fs::remove_file(&path);
         }
     }

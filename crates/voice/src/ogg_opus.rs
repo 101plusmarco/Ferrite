@@ -11,6 +11,12 @@ const MAX_SECONDS: usize = 8;
 /// `(channels, interleaved 48 kHz f32 samples)`, or None if this isn't an
 /// Ogg Opus file we can play (one or two channels).
 pub fn decode_ogg_opus(bytes: &[u8]) -> Option<(u16, Vec<f32>)> {
+    decode_ogg_opus_max(bytes, MAX_SECONDS)
+}
+
+/// Same as [`decode_ogg_opus`], with a caller-chosen maximum duration in seconds
+/// (used for voice messages, which can be minutes long).
+pub fn decode_ogg_opus_max(bytes: &[u8], max_seconds: usize) -> Option<(u16, Vec<f32>)> {
     let packets = ogg_packets(bytes)?;
     let mut it = packets.into_iter();
     let head = it.next()?;
@@ -39,7 +45,7 @@ pub fn decode_ogg_opus(bytes: &[u8]) -> Option<(u16, Vec<f32>)> {
         }
         let frames = decoder.decode_float(&packet, &mut buf, false).ok()?;
         out.extend_from_slice(&buf[..frames * n]);
-        if out.len() > MAX_SECONDS * 48_000 * n {
+        if out.len() > max_seconds * 48_000 * n {
             break;
         }
     }

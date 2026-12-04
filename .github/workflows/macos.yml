@@ -1,5 +1,5 @@
-# Builds RustCord for macOS on GitHub's machines: an Apple Silicon and an Intel
-# build, joined into one RustCord.app in a .dmg. Every run starts the app on a
+# Builds Ferrite for macOS on GitHub's machines: an Apple Silicon and an Intel
+# build, joined into one Ferrite.app in a .dmg. Every run starts the app on a
 # Mac and keeps screenshots of it; every push gets the .dmg under the run's
 # "Artifacts", and a published release also gets it attached next to the
 # Windows installer.
@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 env:
-  # The oldest macOS RustCord runs on, for Rust and the bundled C libraries alike.
+  # The oldest macOS Ferrite runs on, for Rust and the bundled C libraries alike.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
@@ -54,12 +54,12 @@ jobs:
         # registry-url.local on Windows; without it the build has no registry.
         env:
           RUSTCORD_REGISTRY_URL: ${{ secrets.RUSTCORD_REGISTRY_URL }}
-        run: cargo build --locked --release -p rustcord --target ${{ matrix.target }}
+        run: cargo build --locked --release -p ferrite --target ${{ matrix.target }}
 
       - uses: actions/upload-artifact@v7
         with:
-          name: rustcord-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/rustcord
+          name: ferrite-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/ferrite
           retention-days: 3
 
   test:
@@ -73,7 +73,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Test
-        run: cargo test --locked -p discord -p rencord -p voice -p rustcord
+        run: cargo test --locked -p discord -p rencord -p voice -p ferrite
 
   package:
     needs: build
@@ -85,10 +85,10 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          pattern: rustcord-*
+          pattern: ferrite-*
 
       - name: Package
-        run: sh packaging/macos/package.sh rustcord-aarch64-apple-darwin/rustcord rustcord-x86_64-apple-darwin/rustcord
+        run: sh packaging/macos/package.sh ferrite-aarch64-apple-darwin/ferrite ferrite-x86_64-apple-darwin/ferrite
 
       - name: Smoke test
         run: sh packaging/macos/smoke-test.sh
@@ -96,13 +96,13 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: rustcord-macos-smoke-test
+          name: ferrite-macos-smoke-test
           path: dist/smoke/
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
         with:
-          name: rustcord-macos-universal
+          name: ferrite-macos-universal
           path: |
             dist/*.dmg
             dist/*.dmg.sha256

@@ -1,24 +1,24 @@
 [package]
-name = "rustcord-setup"
-description = "RustCord's Windows installer and uninstaller"
+name = "ferrite-setup"
+description = "Ferrite's Windows installer and uninstaller"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# Three programs: RustCordSetup (carries rustcord.exe and the uninstaller
+# Three programs: FerriteSetup (carries ferrite.exe and the uninstaller
 # inside it, compressed), the small uninstaller it leaves in the install
 # folder, and the build step that does the compressing.
 # Build it all with build-installer.cmd at the repository root.
 [[bin]]
-name = "rustcord-setup"
+name = "ferrite-setup"
 path = "src/main.rs"
 
 [[bin]]
-name = "rustcord-uninstall"
+name = "ferrite-uninstall"
 path = "src/bin/uninstall.rs"
 
 [[bin]]
-name = "rustcord-pack"
+name = "ferrite-pack"
 path = "src/bin/pack.rs"
 
 [dependencies]

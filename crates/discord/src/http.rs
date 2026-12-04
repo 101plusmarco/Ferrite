@@ -42,6 +42,35 @@ impl ApiError {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchParams {
+    pub content: String,
+    pub author_id: Vec<Id>,
+    pub mentions: Vec<Id>,
+    pub channel_id: Vec<Id>,
+    pub has: Vec<String>,
+    pub author_type: Vec<String>,
+    pub min_id: Option<Id>,
+    pub max_id: Option<Id>,
+    pub pinned: Option<bool>,
+    pub sort_order: Option<String>,
+    pub offset: u32,
+}
+
+impl SearchParams {
+    pub fn is_empty(&self) -> bool {
+        self.content.trim().is_empty()
+            && self.author_id.is_empty()
+            && self.mentions.is_empty()
+            && self.channel_id.is_empty()
+            && self.has.is_empty()
+            && self.author_type.is_empty()
+            && self.min_id.is_none()
+            && self.max_id.is_none()
+            && self.pinned.is_none()
+    }
+}
+
 #[derive(Clone)]
 pub struct Http {
     /// Talks to discord.com with the web client's headers.
@@ -523,6 +552,21 @@ impl Http {
         Ok(serde_json::from_value(self.send_json(Method::GET, &path, None, &[], held).await?)?)
     }
 
+    /// Fetch messages centered around `around` (used for jumping to search hits,
+    /// replies, and pins without walking history page by page).
+    pub async fn messages_around(&self, channel: Id, around: Id, limit: u8) -> Result<Vec<Message>> {
+        let path = format!("/channels/{channel}/messages?around={around}&limit={limit}");
+        Ok(serde_json::from_value(self.request(Method::GET, &path, None).await?)?)
+    }
+
+    /// Fetch newer messages after `after` (used when scrolling down after jumping
+    /// to an older message).
+    pub async fn messages_after(&self, channel: Id, after: Id, limit: u8) -> Result<Vec<Message>> {
+        let held = ratelimit::history_page().await;
+        let path = format!("/channels/{channel}/messages?limit={limit}&after={after}");
+        Ok(serde_json::from_value(self.send_json(Method::GET, &path, None, &[], held).await?)?)
+    }
+
     pub async fn send_message(&self, msg: &OutgoingMessage) -> Result<Message> {
         let body = serde_json::to_value(msg)?;
         let path = format!("/channels/{}/messages", msg.channel_id);
@@ -853,12 +897,50 @@ impl Http {
     }
 
     /// Message search in a server (or a DM channel). Returns (total, hits).
-    pub async fn search(&self, guild: Option<Id>, channel: Id, query: &str) -> Result<(u64, Vec<Message>)> {
-        let q = url_encode(query);
-        let path = match guild {
-            Some(g) => format!("/guilds/{g}/messages/search?content={q}"),
-            None => format!("/channels/{channel}/messages/search?content={q}"),
+    pub async fn search(&self, guild: Option<Id>, channel: Id, params: &SearchParams) -> Result<(u64, Vec<Message>)> {
+        let mut qs: Vec<String> = Vec::new();
+        let content = params.content.trim();
+        if !content.is_empty() {
+            qs.push(format!("content={}", url_encode(content)));
+        }
+        for id in &params.author_id {
+            qs.push(format!("author_id={id}"));
+        }
+        for id in &params.mentions {
+            qs.push(format!("mentions={id}"));
+        }
+        if guild.is_some() {
+            for id in &params.channel_id {
+                qs.push(format!("channel_id={id}"));
+            }
+        }
+        for h in &params.has {
+            qs.push(format!("has={}", url_encode(h)));
+        }
+        for kind in &params.author_type {
+            qs.push(format!("author_type={}", url_encode(kind)));
+        }
+        if let Some(min_id) = params.min_id {
+            qs.push(format!("min_id={min_id}"));
+        }
+        if let Some(max_id) = params.max_id {
+            qs.push(format!("max_id={max_id}"));
+        }
+        if let Some(pinned) = params.pinned {
+            qs.push(format!("pinned={pinned}"));
+        }
+        if let Some(order) = params.sort_order.as_deref().filter(|o| *o == "asc" || *o == "desc") {
+            qs.push("sort_by=timestamp".into());
+            qs.push(format!("sort_order={order}"));
+        }
+        if params.offset > 0 {
+            qs.push(format!("offset={}", params.offset));
+        }
+        let base = match guild {
+            Some(g) => format!("/guilds/{g}/messages/search"),
+            None => format!("/channels/{channel}/messages/search"),
         };
+        let path = if qs.is_empty() { base } else { format!("{base}?{}", qs.join("&")) };
         let v = self.request(Method::GET, &path, None).await?;
         if v.get("messages").is_none() {
             // 202: Discord is still indexing this server.

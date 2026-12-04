@@ -5,15 +5,15 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>RustCord</string>
+    <string>Ferrite</string>
     <key>CFBundleDisplayName</key>
-    <string>RustCord</string>
+    <string>Ferrite</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.RustCord.RustCord</string>
+    <string>dev.Ferrite.Ferrite</string>
     <key>CFBundleExecutable</key>
-    <string>rustcord</string>
+    <string>ferrite</string>
     <key>CFBundleIconFile</key>
-    <string>RustCord</string>
+    <string>Ferrite</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -32,6 +32,6 @@
     <true/>
     <!-- Without it macOS ends the app the moment a call opens the microphone. -->
     <key>NSMicrophoneUsageDescription</key>
-    <string>RustCord uses your microphone in voice calls.</string>
+    <string>Ferrite uses your microphone in voice calls.</string>
 </dict>
 </plist>
