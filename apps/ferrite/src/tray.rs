@@ -113,7 +113,7 @@ pub enum Badge {
 mod linux_tray {
     use super::TrayAction;
     use gtk::gdk_pixbuf::prelude::PixbufLoaderExt;
-    use gtk::glib::translate::ToGlibPtr;
+    use gtk::glib::object::ObjectType;
     use gtk::prelude::*;
     use std::cell::RefCell;
     use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
@@ -182,7 +182,7 @@ mod linux_tray {
         if loader.write(include_bytes!("../assets/icon-256.png")).is_ok() && loader.close().is_ok() {
             if let Some(pb) = loader.pixbuf() {
                 unsafe {
-                    gtk_status_icon_set_from_pixbuf(icon, pb.to_glib_none().0 as *mut c_void);
+                    gtk_status_icon_set_from_pixbuf(icon, ObjectType::as_ptr(&pb) as *mut c_void);
                 }
             }
         }
