@@ -3380,7 +3380,7 @@ impl RustCord {
         if muted || blocked || self.store.my_status == "dnd" {
             return;
         }
-        let reading = self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused);
+        let reading = !self.hidden_to_tray && self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused);
         let sound = if reading { self.prefs.sound_current_channel } else { self.prefs.sound_message };
         if sound && self.prefs.sounds_allowed() {
             self.audio.cue(crate::audio::Cue::Message, self.voice_ui.prefs.output_volume / 100.0);
@@ -3763,6 +3763,10 @@ impl RustCord {
     fn sync_window_focus(&mut self, raw: &mut egui::RawInput) {
         use std::sync::atomic::{AtomicU32, Ordering};
         static FIXES: AtomicU32 = AtomicU32::new(0);
+        if self.hidden_to_tray {
+            raw.focused = false;
+            return;
+        }
         if self.hwnd == 0 {
             return;
         }
@@ -4090,6 +4094,7 @@ impl eframe::App for RustCord {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
+        crate::tray::on_frame_start();
         crate::emoji::pump_text_emoji(ctx);
         if !self.corners_rounded {
             self.corners_rounded = true;
@@ -4097,7 +4102,7 @@ impl eframe::App for RustCord {
             if let Ok(h) = frame.window_handle() {
                 if let RawWindowHandle::Win32(w) = h.as_raw() {
                     self.hwnd = w.hwnd.get();
-                    crate::tray::set_main_window(self.hwnd);
+                    crate::tray::set_main_window(self.hwnd, ctx);
                     crate::tray::round_corners(self.hwnd);
                     crate::tray::set_window_icons(self.hwnd);
                     if let Some(wp) = crate::features::load_window_placement() {
@@ -4315,6 +4320,28 @@ impl eframe::App for RustCord {
         // Everything floating is drawn: ease in what just opened, out what closed.
         crate::ui::motion::end_frame(ctx);
         self.autoscroll.after_ui(ctx);
+        // Pointing hand on any hovered clickable control, unless a widget already
+        // picked a specific cursor (text, resize, grab...) or it's just a modal
+        // backdrop, area move layer, or the title bar drag space.
+        if ctx.output(|o| o.cursor_icon == egui::CursorIcon::Default) {
+            let screen = ctx.screen_rect();
+            let title_drag = egui::Id::new("title_drag");
+            let watch_video = egui::Id::new("watch_video");
+            let hand = ctx.viewport(|vp| {
+                vp.hits.click.is_some_and(|w| {
+                    w.enabled
+                        && w.sense.click
+                        && vp.interact_widgets.hovered.contains(&w.id)
+                        && w.id != w.layer_id.id.with("move")
+                        && w.id != title_drag
+                        && w.id != watch_video
+                        && !(w.rect.width() >= screen.width() - 2.0 && w.rect.height() >= screen.height() - 2.0)
+                })
+            });
+            if hand {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
         // Typing indicators and toasts expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (no toast, nobody
         // typing, no call or stream), a slow heartbeat is enough: everything

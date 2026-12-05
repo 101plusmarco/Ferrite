@@ -202,14 +202,14 @@ impl RustCord {
                 if let Some(ready) = self.updater.as_ref().and_then(|u| u.title_bar_button()) {
                     let r = Rect::from_center_size(pos2(x - 14.0, bar.center().y), vec2(28.0, 24.0));
                     x -= 32.0;
-                    let b = ui.interact(r, egui::Id::new("title_update"), Sense::click());
+                    let b = ui.interact(r, egui::Id::new("title_update"), if ready { Sense::click() } else { Sense::hover() });
                     if ready && b.hovered() {
                         ui.painter().rect_filled(r, 4.0, t.bg_hover);
                     }
                     let green = updates::GREEN;
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::DOWNLOAD, icon_font(15.0), if ready { green } else { green.gamma_multiply(0.5) });
                     let b = b.on_hover_text(if ready { updates::READY } else { updates::DOWNLOADING });
-                    update = ready && b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    update = ready && b.clicked();
                 }
                 if update {
                     self.install_update(ctx);

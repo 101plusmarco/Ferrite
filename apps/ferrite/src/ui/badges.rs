@@ -894,7 +894,7 @@ impl RustCord {
             let w = 700.0_f32.min(screen.width() - 40.0);
             let bar = Rect::from_min_size(pos2(screen.center().x - w / 2.0, screen.bottom() - 20.0 - 54.0), vec2(w, 54.0));
             egui::Area::new(egui::Id::new("badges_save_bar")).order(Order::Tooltip).fixed_pos(bar.min).show(ctx, |ui| {
-                let (r, _) = ui.allocate_exact_size(bar.size(), Sense::click());
+                let (r, _) = ui.allocate_exact_size(bar.size(), Sense::hover());
                 let p = ui.painter();
                 p.add(egui::epaint::Shadow { offset: vec2(0.0, 2.0), blur: 10.0, spread: 0.0, color: Color32::from_black_alpha(51) }.as_shape(r, 8.0));
                 p.rect(r, 8.0, t.bg_secondary, Stroke::new(1.0_f32, t.border_subtle));

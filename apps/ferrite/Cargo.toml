@@ -83,6 +83,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 webview2-com = "=0.39.1"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",

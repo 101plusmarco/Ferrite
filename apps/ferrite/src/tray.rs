@@ -24,8 +24,8 @@ pub enum TrayAction {
 
 #[cfg(windows)]
 pub use win::{
-    apply_window_placement, hide_to_tray, is_foreground, notify, quit_signaled, read_window_placement, remove,
-    restore_from_tray, round_corners, set_badge, set_main_window, set_window_icons, start, system_animations,
+    apply_window_placement, hide_to_tray, is_foreground, notify, on_frame_start, quit_signaled, read_window_placement,
+    remove, restore_from_tray, round_corners, set_badge, set_main_window, set_window_icons, start, system_animations,
     system_high_contrast, system_light_theme, take_keyboard_focus,
 };
 
@@ -41,7 +41,9 @@ pub fn remove() {}
 #[cfg(not(windows))]
 pub fn round_corners(_: isize) {}
 #[cfg(not(windows))]
-pub fn set_main_window(_: isize) {}
+pub fn set_main_window(_: isize, _: &eframe::egui::Context) {}
+#[cfg(not(windows))]
+pub fn on_frame_start() {}
 #[cfg(not(windows))]
 pub fn quit_signaled() -> bool {
     false
@@ -253,13 +255,17 @@ mod win {
     use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, RedrawWindow, MONITORINFO, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, RDW_INTERNALPAINT};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::{CancelWaitableTimer, CreateWaitableTimerExW, SetWaitableTimer, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, INFINITE, TIMER_ALL_ACCESS};
     use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WM_TRAY: u32 = WM_APP + 1;
+    const WM_WAKE_REPAINT: u32 = WM_APP + 11;
+    const WM_ARM_REPAINT: u32 = WM_APP + 12;
     const ID_OPEN: usize = 1;
     const ID_ABOUT: usize = 2;
     const ID_RESET: usize = 3;
@@ -270,12 +276,115 @@ mod win {
     static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
     static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+    static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static WAKE_POSTED: AtomicBool = AtomicBool::new(false);
+    static REPAINT_AT: Mutex<Option<Instant>> = Mutex::new(None);
     static WAS_MAXIMIZED: AtomicBool = AtomicBool::new(false);
     static QUIT_SIGNALED: AtomicBool = AtomicBool::new(false);
     static TASKBAR_CREATED: AtomicIsize = AtomicIsize::new(0);
 
-    pub fn set_main_window(hwnd: isize) {
+    #[cfg(target_pointer_width = "64")]
+    unsafe fn get_wndproc(hwnd: HWND) -> isize {
+        GetWindowLongPtrW(hwnd, GWLP_WNDPROC)
+    }
+    #[cfg(target_pointer_width = "32")]
+    unsafe fn get_wndproc(hwnd: HWND) -> isize {
+        GetWindowLongW(hwnd, GWLP_WNDPROC) as isize
+    }
+    #[cfg(target_pointer_width = "64")]
+    unsafe fn set_wndproc(hwnd: HWND, proc: isize) {
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, proc);
+    }
+    #[cfg(target_pointer_width = "32")]
+    unsafe fn set_wndproc(hwnd: HWND, proc: isize) {
+        SetWindowLongW(hwnd, GWLP_WNDPROC, proc as i32);
+    }
+
+    unsafe extern "system" fn main_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_WAKE_REPAINT => {
+                WAKE_POSTED.store(false, Ordering::Release);
+                // Windows drops RDW_INTERNALPAINT on hidden/iconic windows, so post
+                // WM_PAINT directly to keep eframe ticking while in the tray.
+                if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+                    RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INTERNALPAINT);
+                } else {
+                    PostMessageW(hwnd, WM_PAINT, 0, 0);
+                }
+                return 0;
+            }
+            WM_NCDESTROY => {
+                MAIN_HWND.store(0, Ordering::Release);
+            }
+            _ => {}
+        }
+        let prev = ORIG_WNDPROC.load(Ordering::Acquire);
+        if prev != 0 {
+            let prev: WNDPROC = std::mem::transmute(prev);
+            CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+        } else {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    }
+
+    fn wake_repaint() {
+        let h = MAIN_HWND.load(Ordering::Acquire);
+        if h != 0 && !WAKE_POSTED.swap(true, Ordering::AcqRel) {
+            unsafe {
+                PostMessageW(h as HWND, WM_WAKE_REPAINT, 0, 0);
+            }
+        }
+    }
+
+    fn schedule_repaint(delay: Duration) {
+        if delay.is_zero() {
+            if let Ok(mut at) = REPAINT_AT.lock() {
+                *at = None;
+            }
+            wake_repaint();
+            return;
+        }
+        let target = Instant::now() + delay;
+        let sooner = match REPAINT_AT.lock() {
+            Ok(mut at) => match *at {
+                Some(prev) if prev <= target => false,
+                _ => {
+                    *at = Some(target);
+                    true
+                }
+            },
+            Err(_) => false,
+        };
+        if sooner {
+            let h = TRAY_HWND.load(Ordering::Acquire);
+            if h != 0 {
+                unsafe {
+                    PostMessageW(h as HWND, WM_ARM_REPAINT, 0, 0);
+                }
+            }
+        }
+    }
+
+    pub fn on_frame_start() {
+        if let Ok(mut at) = REPAINT_AT.lock() {
+            *at = None;
+        }
+    }
+
+    pub fn set_main_window(hwnd: isize, ctx: &eframe::egui::Context) {
         MAIN_HWND.store(hwnd, Ordering::Release);
+        if hwnd == 0 || TX.get().is_none() {
+            return;
+        }
+        unsafe {
+            let prev = get_wndproc(hwnd as HWND);
+            let hook = main_wndproc as *const () as usize as isize;
+            if prev != 0 && prev != hook {
+                ORIG_WNDPROC.store(prev, Ordering::Release);
+                set_wndproc(hwnd as HWND, hook);
+            }
+        }
+        ctx.set_request_repaint_callback(|info| schedule_repaint(info.delay));
     }
 
     pub fn quit_signaled() -> bool {
@@ -288,6 +397,9 @@ mod win {
             unsafe {
                 ShowWindow(hwnd as HWND, SW_HIDE);
             }
+            // SW_HIDE triggers Focused(false) -> RepaintNext in eframe, which
+            // leaves the event loop in Poll unless a WM_PAINT runs to clear it.
+            wake_repaint();
         }
     }
 
@@ -721,6 +833,7 @@ mod win {
                 signal_quit();
                 0
             }
+            WM_ARM_REPAINT => 0,
             WM_DESTROY => {
                 PostQuitMessage(0);
                 0
@@ -731,6 +844,49 @@ mod win {
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe fn arm_repaint_timer(timer: HANDLE, last_armed: &mut Option<Instant>) -> Option<u32> {
+        let mut wake = false;
+        let target = {
+            let Ok(mut at) = REPAINT_AT.lock() else { return None };
+            match *at {
+                Some(t) if Instant::now() >= t => {
+                    *at = None;
+                    wake = true;
+                    None
+                }
+                other => other,
+            }
+        };
+        if wake {
+            if !timer.is_null() && last_armed.is_some() {
+                CancelWaitableTimer(timer);
+            }
+            *last_armed = None;
+            wake_repaint();
+            return None;
+        }
+        let Some(target) = target else {
+            if !timer.is_null() && last_armed.is_some() {
+                CancelWaitableTimer(timer);
+            }
+            *last_armed = None;
+            return None;
+        };
+        if !timer.is_null() {
+            if *last_armed != Some(target) {
+                let rem = target.saturating_duration_since(Instant::now());
+                let ticks = (rem.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64;
+                let due = -ticks;
+                SetWaitableTimer(timer, &due, 0, None, std::ptr::null(), 0);
+                *last_armed = Some(target);
+            }
+            Some(INFINITE)
+        } else {
+            let ms = target.saturating_duration_since(Instant::now()).as_millis();
+            Some(ms.clamp(1, u32::MAX as u128 - 1) as u32)
         }
     }
 
@@ -749,11 +905,135 @@ mod win {
         let tc = wide("TaskbarCreated");
         TASKBAR_CREATED.store(RegisterWindowMessageW(tc.as_ptr()) as isize, Ordering::Relaxed);
         add_icon(hwnd);
+        let mut timer = CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if timer.is_null() {
+            timer = CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0, TIMER_ALL_ACCESS);
+        }
+        let mut last_armed: Option<Instant> = None;
         let mut msg: MSG = std::mem::zeroed();
-        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        let mut quit = false;
+        while !quit {
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_QUIT {
+                    quit = true;
+                    break;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if quit {
+                break;
+            }
+            let wait = arm_repaint_timer(timer, &mut last_armed);
+            let using_timer = !timer.is_null() && wait.is_some();
+            let res = if using_timer {
+                MsgWaitForMultipleObjectsEx(1, &timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            } else {
+                MsgWaitForMultipleObjectsEx(0, std::ptr::null(), wait.unwrap_or(INFINITE), QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            };
+            if using_timer && res == WAIT_OBJECT_0 {
+                last_armed = None;
+                arm_repaint_timer(timer, &mut last_armed);
+            }
+        }
+        if !timer.is_null() {
+            CloseHandle(timer);
         }
         TRAY_HWND.store(0, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::atomic::AtomicUsize;
+
+        static PAINTS: AtomicUsize = AtomicUsize::new(0);
+
+        unsafe extern "system" fn test_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            if msg == WM_PAINT {
+                PAINTS.fetch_add(1, Ordering::SeqCst);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+
+        #[test]
+        fn hidden_window_gets_wm_paint_through_wake_hook() {
+            unsafe {
+                let hinst = GetModuleHandleW(std::ptr::null());
+                let class = wide("FerriteHiddenPaintTest");
+                let wc = WNDCLASSW {
+                    lpfnWndProc: Some(test_wndproc),
+                    hInstance: hinst,
+                    lpszClassName: class.as_ptr(),
+                    ..std::mem::zeroed()
+                };
+                RegisterClassW(&wc);
+                let hwnd = CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    class.as_ptr(),
+                    WS_OVERLAPPED,
+                    0,
+                    0,
+                    100,
+                    100,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    hinst,
+                    std::ptr::null(),
+                );
+                assert!(!hwnd.is_null());
+                ShowWindow(hwnd, SW_HIDE);
+                assert_eq!(IsWindowVisible(hwnd), 0);
+
+                // Drain any initial creation messages.
+                let mut msg: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                PAINTS.store(0, Ordering::SeqCst);
+
+                // Plain RedrawWindow does not deliver WM_PAINT to a hidden window.
+                RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_INTERNALPAINT);
+                while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                assert_eq!(PAINTS.load(Ordering::SeqCst), 0);
+
+                // Install our subclass and wake: WM_PAINT should arrive even while hidden.
+                let prev = get_wndproc(hwnd);
+                ORIG_WNDPROC.store(prev, Ordering::Release);
+                set_wndproc(hwnd, main_wndproc as *const () as usize as isize);
+                MAIN_HWND.store(hwnd as isize, Ordering::Release);
+                WAKE_POSTED.store(false, Ordering::Release);
+
+                wake_repaint();
+                while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                assert_eq!(PAINTS.load(Ordering::SeqCst), 1);
+
+                // Delayed scheduling coalesces to the earliest deadline and fires via waitable timer.
+                PAINTS.store(0, Ordering::SeqCst);
+                let timer = CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+                let mut last_armed = None;
+                schedule_repaint(Duration::from_secs(5));
+                schedule_repaint(Duration::from_millis(25));
+                let wait = arm_repaint_timer(timer, &mut last_armed);
+                assert!(wait.is_some());
+                std::thread::sleep(Duration::from_millis(45));
+                let _ = arm_repaint_timer(timer, &mut last_armed);
+                while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+                assert_eq!(PAINTS.load(Ordering::SeqCst), 1);
+
+                if !timer.is_null() {
+                    CloseHandle(timer);
+                }
+                DestroyWindow(hwnd);
+                ORIG_WNDPROC.store(0, Ordering::Release);
+            }
+        }
     }
 }

@@ -264,14 +264,21 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
     }
 }
 
-/// Is version `a` newer than `b`? ("0.10.0" is newer than "0.9.2".)
+/// Is version `a` newer than `b`? ("0.10.0" > "0.9.2", "1.0.2-hotfix" > "1.0.2").
 fn newer(a: &str, b: &str) -> bool {
-    let parts = |v: &str| v.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    let (mut a, mut b) = (parts(a), parts(b));
-    let len = a.len().max(b.len());
-    a.resize(len, 0);
-    b.resize(len, 0);
-    a > b
+    fn split(v: &str) -> (Vec<u64>, &str) {
+        let (base, tag) = v.split_once('-').unwrap_or((v, ""));
+        let nums = base.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect();
+        (nums, tag.trim())
+    }
+    let ((mut a_nums, a_tag), (mut b_nums, b_tag)) = (split(a), split(b));
+    let len = a_nums.len().max(b_nums.len());
+    a_nums.resize(len, 0);
+    b_nums.resize(len, 0);
+    match a_nums.cmp(&b_nums) {
+        std::cmp::Ordering::Equal => a_tag > b_tag,
+        ord => ord.is_gt(),
+    }
 }
 
 #[cfg(windows)]
@@ -324,5 +331,9 @@ mod tests {
         assert!(!newer("0.4.38", "0.4.38"));
         assert!(!newer("0.4.38", "0.4.39"));
         assert!(!newer("0.4", "0.4.0"));
+        assert!(newer("1.0.2-hotfix", "1.0.2"));
+        assert!(!newer("1.0.2", "1.0.2-hotfix"));
+        assert!(newer("1.0.3", "1.0.2-hotfix"));
+        assert!(!newer("1.0.2-hotfix", "1.0.2-hotfix"));
     }
 }
