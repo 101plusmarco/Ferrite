@@ -11,8 +11,8 @@ impl Plugin for SilentTyping {
         PluginMeta {
             id: "SilentTyping",
             name: "SilentTyping",
-            description: "Hide that you're typing in channels and DMs.",
-            authors: &["Ferrite"],
+            description: "Prevents sending typing indicators so others don't see when you're typing.",
+            authors: &["Ferrite", "DevModee"],
             vencord_equivalent: Some("SilentTyping"),
             default_enabled: false,
         }

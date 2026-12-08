@@ -17,18 +17,40 @@ pub fn is_audio(filename: &str, content_type: Option<&str>) -> bool {
 
 /// Decode audio bytes. Symphonia can't always sniff a bare MP3 (no ID3 tag, which
 /// is how Discord serves soundboard sounds), so retry with format hints.
+/// always pass byte length + seekable so duration + seeking work on MP3s
 fn decode(bytes: Arc<[u8]>) -> Result<Decoder<Cursor<Arc<[u8]>>>, String> {
-    let first = match Decoder::new(Cursor::new(bytes.clone())) {
-        Ok(d) => return Ok(d),
-        Err(e) => e.to_string(),
-    };
+    if bytes.is_empty() {
+        return Err("empty audio file".into());
+    }
+
     let len = bytes.len() as u64;
-    for hint in ["mp3", "ogg", "wav", "flac"] {
-        if let Ok(d) = Decoder::builder().with_data(Cursor::new(bytes.clone())).with_byte_len(len).with_hint(hint).build() {
-            return Ok(d);
+    let mut last_err = String::new();
+
+    // prefer the builder path so we always have byte_len + seekable.
+    for hint in [None, Some("mp3"), Some("ogg"), Some("wav"), Some("flac"), Some("m4a"), Some("aac")] {
+        let mut builder = Decoder::builder()
+            .with_data(Cursor::new(bytes.clone()))
+            .with_byte_len(len)
+            .with_seekable(true);
+
+        if let Some(h) = hint {
+            builder = builder.with_hint(h);
+        }
+
+        match builder.build() {
+            Ok(d) => return Ok(d),
+            Err(e) => last_err = e.to_string(),
         }
     }
-    Err(first)
+
+    // last resort (should almost never hit)
+    Decoder::new(Cursor::new(bytes)).map_err(|e| {
+        if last_err.is_empty() {
+            e.to_string()
+        } else {
+            format!("{e} (also tried hints: {last_err})")
+        }
+    })
 }
 
 pub struct Playing {
@@ -164,7 +186,7 @@ impl Cue {
 
     /// What Discord's sound list calls it.
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             Cue::Mute => "Mute",
             Cue::Unmute => "Unmute",
             Cue::Deafen => "Deafen",
@@ -180,7 +202,7 @@ impl Cue {
             Cue::Calling => "Outgoing Ring",
             Cue::Ringing => "Incoming Ring",
             Cue::Message => "Message",
-        }
+        })
     }
 
     /// The cue whose sound file `url` is.
@@ -190,7 +212,7 @@ impl Cue {
 
     /// Where the downloaded sound is kept.
     fn file(self) -> Option<std::path::PathBuf> {
-        directories::ProjectDirs::from("dev", "Ferrite", "Ferrite").map(|d| d.cache_dir().join("sounds").join(format!("{}.mp3", self.asset().0)))
+        crate::paths::cache_dir().map(|d| d.join("sounds").join(format!("{}.mp3", self.asset().0)))
     }
 }
 
@@ -226,11 +248,14 @@ impl AudioPlayer {
         if let Some(old) = self.current.take() {
             old.sink.stop();
         }
+
         if self.output.is_none() {
-            let mut out = DeviceSinkBuilder::open_default_sink().map_err(|e| format!("No audio output device: {e}"))?;
+            let mut out = DeviceSinkBuilder::open_default_sink()
+                .map_err(|e| crate::i18n::trf("No audio output device: {e}", &[("e", &e)]))?;
             out.log_on_drop(false);
             self.output = Some(out);
         }
+
         let output = self.output.as_ref().expect("output initialised");
         let sink = Sink::connect_new(output.mixer());
         sink.set_volume(self.effective_volume());
@@ -240,19 +265,20 @@ impl AudioPlayer {
                 sink.append(decoder);
                 d
             }
-            // Voice messages and some audio clips are Ogg Opus (rodio lacks Opus).
+            // voice messages and some audio clips are Ogg Opus (rodio lacks Opus)
             Err(e) => match voice::decode_ogg_opus_max(&bytes, 1200) {
                 Some((channels, pcm)) => {
                     let (Some(ch), Some(rate)) = (std::num::NonZero::new(channels), std::num::NonZero::new(48_000)) else {
-                        return Err("Can't play this audio file".into());
+                        return Err(crate::i18n::tr("Can't play this audio file").into());
                     };
                     let secs = pcm.len() as f64 / (channels as f64 * 48_000.0);
                     sink.append(rodio::buffer::SamplesBuffer::new(ch, rate, pcm));
                     Some(Duration::from_secs_f64(secs))
                 }
-                None => return Err(format!("Can't play this file: {e}")),
+                None => return Err(crate::i18n::trf("Can't play this file: {e}", &[("e", &e)])),
             },
         };
+        sink.play(); // force start, connect_new can leave it paused on first open
         self.current = Some(Playing { url: url.to_string(), sink, duration });
         Ok(())
     }
@@ -263,7 +289,7 @@ impl AudioPlayer {
         S: Source + Send + 'static,
     {
         if self.output.is_none() {
-            let mut out = DeviceSinkBuilder::open_default_sink().map_err(|e| format!("No audio output device: {e}"))?;
+            let mut out = DeviceSinkBuilder::open_default_sink().map_err(|e| crate::i18n::trf("No audio output device: {e}", &[("e", &e)]))?;
             out.log_on_drop(false);
             self.output = Some(out);
         }
@@ -304,9 +330,19 @@ impl AudioPlayer {
     }
 
     pub fn seek(&mut self, url: &str, fraction: f32) {
+        let fraction = fraction.clamp(0.0, 1.0);
+
+        // track already ended: the sink is empty and seeking it does nothing, so start it again first (same as pressing play on a finished track)
+        let ended = self.current.as_ref().is_some_and(|p| p.url == url && p.sink.empty());
+        if ended {
+            if let Some(bytes) = self.cache.get(url).cloned() {
+                let _ = self.start(url, bytes);
+            }
+        }
+
         if let Some(p) = self.current.as_ref().filter(|p| p.url == url) {
             if let Some(d) = p.duration {
-                let _ = p.sink.try_seek(d.mul_f32(fraction.clamp(0.0, 1.0)));
+                let _ = p.sink.try_seek(d.mul_f32(fraction));
             }
         }
     }

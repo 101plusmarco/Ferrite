@@ -8,6 +8,7 @@
   if (window !== window.top || location.origin !== "https://discord.com") return;
   const capability = "__RUSTCORD_LOGIN_CAPABILITY__";
   let delivered = false;
+  let suspended = false;
   const apiPath = value => {
     try {
       const url = new URL(value, location.href);
@@ -43,8 +44,53 @@
   const diag = post("diag:");
   const note = post("note:");
 
-  const deliver = value => {
-    if (delivered || typeof value !== "string" || value.length < 16 || value.length > 2048 || /\s/.test(value)) return;
+  // For logins Discord ends at once (#75, #37), the log says what the page did
+  // with the login after handing it over, and which login each step used. A
+  // login is only ever named by a tag: the first 8 hex digits of its SHA-256,
+  // as Ferrite's own log names it. Never the token itself.
+  const started = performance.now();
+  const since = () => Math.round(performance.now() - started) + " ms";
+  const tags = new Set();
+  const sawLogin = (value, where) => {
+    if (typeof value !== "string" || value.length < 16) return;
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)).then(d => {
+      const tag = Array.from(new Uint8Array(d).slice(0, 4), b => b.toString(16).padStart(2, "0")).join("");
+      if (!tags.has(tag)) {
+        tags.add(tag);
+        diag("page used login " + tag + " (" + where + ", " + since() + ")");
+      }
+    }).catch(() => {});
+  };
+  let traced = 0;
+  const shape = url => { try { return new URL(url, location.href).pathname.replace(/\/\d{7,}/g, "/:id"); } catch { return "?"; } };
+  const trace = (method, url) => {
+    if (!delivered || traced >= 25) return false;
+    traced++;
+    diag("page request after sign-in: " + String(method || "GET").toUpperCase() + " " + shape(url) + " (" + since() + ")");
+    return true;
+  };
+  // The browser's languages and time zone, which Discord's page sends with
+  // the login (system_locale, Accept-Language, X-Discord-Timezone): Ferrite's
+  // own requests send the same, or Discord sees the login change hands
+  // (#153). Language tags, a zone name and the account's language only.
+  const env = extra => {
+    try {
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+      window.ipc.postMessage("env:" + capability + JSON.stringify(Object.assign({ languages: [...navigator.languages], zone }, extra)));
+    } catch {}
+  };
+  env({});
+  diag("page loaded: " + location.pathname);
+  // How the page presents itself to Discord (and to its captcha): the browser
+  // the user agent names, and the one the client hints name. Nothing personal.
+  try {
+    const hints = navigator.userAgentData ? navigator.userAgentData.brands.map(b => b.brand + " " + b.version).join(", ") : "none";
+    diag("page identity: " + (navigator.userAgent.match(/(Chrome|Edg|Firefox|Version)\/\d+/g) || []).join(" ") + "; client hints: " + hints);
+  } catch {}
+
+  // `how`: from the login answer, or from a request the page made with it.
+  const deliver = (value, how) => {
+    if (delivered || suspended || typeof value !== "string" || value.length < 16 || value.length > 2048 || /\s/.test(value)) return;
     delivered = true;
     diag("signed in");
     window.ipc.postMessage(capability + value);
@@ -54,7 +100,20 @@
     let data = null;
     try { data = JSON.parse(text); } catch { return; }
     if (!data || typeof data !== "object") return;
-    if (typeof data.token === "string") return deliver(data.token);
+    if (typeof data.token === "string") {
+      // What Discord wants done before the account is used normally (such as
+      // UPDATE_PASSWORD, which web asks for once connected): names only.
+      const actions = Array.isArray(data.required_actions) ? data.required_actions.filter(a => /^[A-Z_]{1,48}$/.test(a)) : [];
+      if (actions.length) diag("Discord's login answer lists required actions: " + actions.join(", "));
+      // The account's language, which web's requests carry from here on.
+      const locale = data.user_settings && data.user_settings.locale;
+      if (!delivered && typeof locale === "string") env({ locale });
+      return deliver(data.token, "login answer");
+    }
+    if (typeof data.suspended_user_token === "string") {
+      suspended = true;
+      return note("Discord has suspended this account. Log in on discord.com to see why and to appeal.");
+    }
     if (data.mfa === true) return diag("Discord asked for a 2FA code");
     if (data.captcha_key) return diag("Discord asked for a captcha");
     if (status >= 400) diag("Discord answered " + status + " " + (data.message || ""));

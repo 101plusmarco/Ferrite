@@ -5,17 +5,20 @@
 //! Start menu and desktop, and the uninstall entry under HKEY_CURRENT_USER.
 #![cfg(windows)]
 
+pub mod archive;
+
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use windows::core::{Interface, GUID, HRESULT, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, S_FALSE, S_OK, WPARAM};
+use windows::core::{w, Interface, GUID, HRESULT, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, BOOL, ERROR_MORE_DATA, ERROR_SUCCESS, HWND, LPARAM, S_FALSE, S_OK, WPARAM};
+use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
-use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::System::RestartManager::{RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY, RM_PROCESS_INFO};
+use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 use windows::Win32::UI::Controls::{
     TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TDE_CONTENT, TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_SHOW_PROGRESS_BAR, TDF_USE_HICON_MAIN,
     TDF_VERIFICATION_FLAG_CHECKED, TDM_ENABLE_BUTTON, TDM_NAVIGATE_PAGE, TDM_SET_ELEMENT_TEXT, TDM_SET_PROGRESS_BAR_POS, TDM_SET_PROGRESS_BAR_RANGE, TDN_BUTTON_CLICKED, TDN_TIMER, TDN_VERIFICATION_CLICKED,
@@ -26,7 +29,7 @@ use windows::Win32::UI::Shell::{
     SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KF_FLAG_CREATE, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowThreadProcessId, LoadIconW, PostMessageW, SendMessageW, WM_APP, WM_CLOSE,
+    EnumWindows, FindWindowExW, GetWindowThreadProcessId, LoadIconW, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, SendMessageW, SMTO_ABORTIFHUNG, WM_APP, WM_CLOSE,
 };
 
 pub const APP: &str = "Ferrite";
@@ -38,6 +41,13 @@ const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Unins
 /// missing = on).
 const SETTINGS_KEY: &str = "Software\\Ferrite";
 const AUTO_UPDATE: &str = "AutoUpdate";
+/// Ferrite's Discord logins in Windows' Credential Manager: one per account,
+/// `discord-token:<id>.Ferrite`, and `discord-token.Ferrite` from versions
+/// with a single login (see apps/ferrite/src/accounts.rs).
+const LEGACY_LOGIN: &str = "discord-token.Ferrite";
+fn login_name(id: u64) -> String {
+    format!("discord-token:{id}.Ferrite")
+}
 
 /// Command-line switches both programs understand.
 pub struct Options {
@@ -266,116 +276,202 @@ pub fn older(a: &str, b: &str) -> bool {
 }
 
 /// The process ids of RustCord running from `dir` (other RustCords, such as
-/// a development build elsewhere, are none of the installer's business).
+/// a development build elsewhere, are none of the installer's business), as
+/// Windows' Restart Manager reports them: the programs using those files,
+/// the way installers find what they have to close before replacing them.
 pub fn running_from(dir: &Path) -> Vec<u32> {
     // (One that was open during a silent update runs from the file that was
     // moved aside for it.)
-    let files = [dir.join(EXE), dir.join(EXE).with_extension("old")];
+    let files: Vec<HSTRING> = [dir.join(EXE), dir.join(EXE).with_extension("old")].iter().filter(|f| f.exists()).map(|f| HSTRING::from(f.as_os_str())).collect();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let names: Vec<PCWSTR> = files.iter().map(|f| PCWSTR(f.as_ptr())).collect();
     let mut pids = Vec::new();
-    // SAFETY: the snapshot and process handles are closed; buffers carry their sizes.
+    let mut session = 0u32;
+    let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+    // SAFETY: the session is ended before returning; the names outlive the
+    // calls, and the list's buffer goes with its length.
     unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return pids };
-        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-        let mut more = Process32FirstW(snap, &mut entry).is_ok();
-        while more {
-            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
-            if String::from_utf16_lossy(&entry.szExeFile[..len]).eq_ignore_ascii_case(EXE) {
-                if let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, entry.th32ProcessID) {
-                    let mut buf = [0u16; 1024];
-                    let mut size = buf.len() as u32;
-                    if QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size).is_ok() {
-                        let image = PathBuf::from(String::from_utf16_lossy(&buf[..size as usize]));
-                        if files.iter().any(|f| same_path(&image, f)) {
-                            pids.push(entry.th32ProcessID);
-                        }
-                    }
-                    let _ = CloseHandle(process);
-                }
-            }
-            more = Process32NextW(snap, &mut entry).is_ok();
+        if RmStartSession(&mut session, 0, PWSTR(key.as_mut_ptr())) != ERROR_SUCCESS {
+            return pids;
         }
-        let _ = CloseHandle(snap);
+        if RmRegisterResources(session, Some(&names), None, None) == ERROR_SUCCESS {
+            let mut room = 4u32;
+            // (More may start between asking how many and asking for them.)
+            for _ in 0..3 {
+                let mut list = vec![RM_PROCESS_INFO::default(); room as usize];
+                let (mut needed, mut count, mut reasons) = (0u32, room, 0u32);
+                let result = RmGetList(session, &mut needed, &mut count, Some(list.as_mut_ptr()), &mut reasons);
+                if result == ERROR_SUCCESS {
+                    pids = list[..count.min(room) as usize].iter().map(|p| p.Process.dwProcessId).collect();
+                    break;
+                }
+                if result != ERROR_MORE_DATA {
+                    break;
+                }
+                room = needed.max(room) + 4;
+            }
+        }
+        let _ = RmEndSession(session);
     }
     pids
 }
 
-/// Ask RustCord processes running from `dir` to close politely via `WM_CLOSE`
-/// (and `WM_APP + 10` on the tray window). True once none is left.
-pub fn close_running(dir: &Path) -> bool {
-    let pids = running_from(dir);
-    if pids.is_empty() {
-        return true;
-    }
-    struct Collect<'a> {
-        pids: &'a [u32],
-        tray: Vec<(HWND, u32)>,
-        other: Vec<(HWND, u32)>,
-    }
-    unsafe extern "system" fn notify(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let ctx = &mut *(lparam.0 as *mut Collect<'_>);
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if !ctx.pids.contains(&pid) {
-            return BOOL(1);
-        }
-        let mut class = [0u16; 64];
-        let clen = GetClassNameW(hwnd, &mut class) as usize;
-        if String::from_utf16_lossy(&class[..clen]) == "FerriteTrayWindow" {
-            ctx.tray.push((hwnd, pid));
-        } else {
-            ctx.other.push((hwnd, pid));
-        }
-        BOOL(1)
-    }
-    let mut ctx = Collect { pids: &pids, tray: Vec::new(), other: Vec::new() };
-    // SAFETY: `ctx` lives until `EnumWindows` returns.
+/// Ask Ferrite instances with these process ids to quit politely via their
+/// tray window, saving settings.
+fn ask_to_quit(pids: &[u32]) -> bool {
+    let mut quitting = false;
+    // SAFETY: plain window lookups and messages with no pointers in them.
     unsafe {
-        let _ = EnumWindows(Some(notify), LPARAM(&mut ctx as *mut Collect<'_> as isize));
-    }
-    let mut tray_pids = Vec::new();
-    for (hwnd, pid) in ctx.tray {
-        unsafe {
-            let _ = PostMessageW(hwnd, WM_APP + 10, WPARAM(0), LPARAM(0));
-        }
-        tray_pids.push(pid);
-    }
-    for (hwnd, pid) in ctx.other {
-        if !tray_pids.contains(&pid) {
-            unsafe {
-                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        let quit = RegisterWindowMessageW(w!("FerriteQuit"));
+        for class in [w!("FerriteTrayWindow"), w!("RustCordTrayWindow")] {
+            let mut after = HWND::default();
+            while let Ok(window) = FindWindowExW(None, after, class, None) {
+                let mut pid = 0;
+                GetWindowThreadProcessId(window, Some(&mut pid));
+                if pids.contains(&pid) {
+                    let mut answer = 0;
+                    SendMessageTimeoutW(window, quit, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, Some(&mut answer));
+                    if answer == 1 {
+                        quitting = true;
+                    } else {
+                        let _ = PostMessageW(window, WM_APP + 10, WPARAM(0), LPARAM(0));
+                        quitting = true;
+                    }
+                }
+                after = window;
             }
         }
     }
-    for _ in 0..30 {
-        if running_from(dir).is_empty() {
-            // (Windows lets go of the .exe a moment after the process ends.)
-            std::thread::sleep(std::time::Duration::from_millis(150));
+    quitting
+}
+
+/// Ask the windows of these processes to close, as their X button does.
+fn close_windows(pids: &[u32]) {
+    unsafe extern "system" fn each(window: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: `data` points at the list close_windows holds for the whole enumeration.
+        let pids = unsafe { *(data.0 as *const &[u32]) };
+        let mut pid = 0;
+        // SAFETY: a window Windows is enumerating, and a message with no pointers in it.
+        unsafe {
+            GetWindowThreadProcessId(window, Some(&mut pid));
+            if pids.contains(&pid) {
+                let _ = PostMessageW(window, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        BOOL(1)
+    }
+    // SAFETY: `pids` outlives the enumeration, which ends before this returns.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&pids as *const &[u32] as isize));
+    }
+}
+
+/// End these processes, for when they won't close.
+fn end_processes(pids: &[u32]) {
+    for &pid in pids {
+        // SAFETY: the handle is closed after use.
+        unsafe {
+            if let Ok(process) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                let _ = TerminateProcess(process, 1);
+                let _ = CloseHandle(process);
+            }
+        }
+    }
+}
+
+/// The ways `close_running` tries, in order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Close {
+    Tray,
+    Window,
+    End,
+}
+
+/// Close Ferrite running from `dir`: asked politely first (so it saves its
+/// settings), through its tray window and then its window, then ended.
+pub fn close_running(dir: &Path) -> bool {
+    for (step, wait) in [(Close::Tray, 20), (Close::Window, 20), (Close::End, 20)] {
+        let pids = running_from(dir);
+        if pids.is_empty() {
             return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(150));
+        match step {
+            Close::Tray => {
+                if !ask_to_quit(&pids) {
+                    continue;
+                }
+            }
+            Close::Window => close_windows(&pids),
+            Close::End => end_processes(&pids),
+        }
+        for _ in 0..wait {
+            if running_from(dir).is_empty() {
+                // (Windows lets go of the .exe a moment after the process ends.)
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
     }
     running_from(dir).is_empty()
 }
 
 /// Delete what RustCord saved for this user: settings and cache (the
 /// `RustCord` folders under %APPDATA% and %LOCALAPPDATA%, and its registry
-/// key). Saved logins are removed by `rustcord.exe --logout-all`.
+/// key) and the Discord logins in Windows' Credential Manager.
 pub fn delete_user_data() {
     let root = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
-    let roaming = root("APPDATA");
-    for dir in [&roaming, &root("LOCALAPPDATA")].into_iter().flatten() {
+    let (roaming, local) = (root("APPDATA"), root("LOCALAPPDATA"));
+    // (Read before the folders that say which accounts there are go.)
+    let accounts = saved_accounts(roaming.as_deref(), local.as_deref());
+    for dir in [&roaming, &local].into_iter().flatten() {
         let _ = std::fs::remove_dir_all(dir.join(APP));
     }
-    // The registry key belongs to the real Windows profile: when %APPDATA% points
-    // somewhere else (a sandbox, a test), it isn't this run's to delete.
+    // The logins belong to the real Windows profile: when %APPDATA% points
+    // somewhere else (a sandbox, a test), they aren't this run's to delete.
     if let (Some(roaming), Some(real)) = (roaming, known_folder(&FOLDERID_RoamingAppData)) {
         if same_path(&roaming, &real) {
             // SAFETY: removes only RustCord's own key.
             unsafe {
                 let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(SETTINGS_KEY));
             }
+            for name in accounts.into_iter().map(login_name).chain([LEGACY_LOGIN.to_string()]) {
+                // SAFETY: a valid, NUL-terminated name. (One that isn't
+                // there just isn't found.)
+                unsafe {
+                    let _ = CredDeleteW(&HSTRING::from(name), CRED_TYPE_GENERIC, 0);
+                }
+            }
         }
     }
+}
+
+/// The Discord ids of the accounts Ferrite saved on this PC (its logins are
+/// named after them): those in its account list, and those with a folder
+/// of their own.
+fn saved_accounts(roaming: Option<&Path>, local: Option<&Path>) -> Vec<u64> {
+    let config = roaming.map(|r| r.join(APP).join(APP).join("config"));
+    let cache = local.map(|l| l.join(APP).join(APP).join("cache"));
+    let mut ids = Vec::new();
+    if let Some(list) = config.as_ref().and_then(|c| std::fs::read_to_string(c.join("accounts.json")).ok()) {
+        ids.extend(account_ids(&list));
+    }
+    for folder in [config, cache].into_iter().flatten() {
+        if let Ok(accounts) = std::fs::read_dir(folder.join("accounts")) {
+            ids.extend(accounts.flatten().filter_map(|a| a.file_name().to_str()?.parse::<u64>().ok()));
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// The ids in Ferrite's accounts.json: Discord ids are its only long runs
+/// of digits.
+fn account_ids(list: &str) -> impl Iterator<Item = u64> + '_ {
+    list.split(|c: char| !c.is_ascii_digit()).filter(|run| (15..=20).contains(&run.len())).filter_map(|run| run.parse().ok())
 }
 
 /// Log every saved account out at Discord (so their tokens stop working)
@@ -396,17 +492,23 @@ pub fn log_out_everywhere(dir: &Path) {
     let _ = child.kill();
 }
 
-/// Remove any stale temporary uninstaller copies left in `%TEMP%` by prior runs.
-pub fn clean_stale_temp_uninstallers(except: Option<&Path>) {
-    let Ok(rd) = std::fs::read_dir(std::env::temp_dir()) else { return };
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if except.is_some_and(|e| same_path(&path, e)) {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-        if name.starts_with("ferrite-uninstall-") && name.ends_with(".exe") {
-            let _ = std::fs::remove_file(&path);
+/// Where the uninstaller copies itself to remove the install folder (it
+/// can't remove the folder it runs from): %TEMP%, named after the process
+/// that made the copy.
+pub fn temp_uninstaller() -> PathBuf {
+    std::env::temp_dir().join(format!("ferrite-uninstall-{}.exe", std::process::id()))
+}
+
+/// Delete the copies earlier uninstalls left in %TEMP%.
+pub fn remove_old_uninstallers() {
+    let Ok(list) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    let me = std::env::current_exe().ok();
+    for file in list.flatten() {
+        let name = file.file_name();
+        let name = name.to_string_lossy();
+        let path = file.path();
+        if (name.starts_with("ferrite-uninstall-") || name.starts_with("rustcord-uninstall-")) && name.ends_with(".exe") && me.as_deref().is_none_or(|me| !same_path(me, &path)) {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -663,5 +765,37 @@ pub fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
         let path = name.to_string().ok();
         CoTaskMemFree(Some(name.0 as *const _));
         path.map(PathBuf::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_logins_are_found_by_their_accounts() {
+        let list = r#"{"list":[{"id":"123456789012345678","username":"a","global_name":null,"avatar":"a_0f3e"},{"id":98765432109876543,"username":"b2024"}],"active":"123456789012345678"}"#;
+        let mut ids: Vec<u64> = account_ids(list).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids, [98765432109876543, 123456789012345678]);
+        assert_eq!(login_name(ids[0]), "discord-token:98765432109876543.Ferrite");
+    }
+
+    #[test]
+    fn a_running_rustcord_is_found_and_closed() {
+        // Any program will do as "rustcord.exe": this one waits 30 seconds
+        // and has no window, so closing it comes down to ending it.
+        let dir = std::env::temp_dir().join(format!("rustcord-setup-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let system = known_folder(&windows::Win32::UI::Shell::FOLDERID_System).unwrap();
+        std::fs::copy(system.join("PING.EXE"), dir.join(EXE)).unwrap();
+        assert!(running_from(&dir).is_empty());
+        let mut child = std::process::Command::new(dir.join(EXE)).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(running_from(&dir), [child.id()]);
+        assert!(close_running(&dir));
+        assert!(child.try_wait().unwrap().is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

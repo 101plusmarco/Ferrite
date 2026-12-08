@@ -43,8 +43,8 @@ impl Plugin for TextReplace {
         PluginMeta {
             id: "TextReplace",
             name: "TextReplace",
-            description: "Replace words or regex patterns in your messages before sending them.",
-            authors: &["Ferrite"],
+            description: "Automatically replaces text in your messages before they're sent using custom rules.",
+            authors: &["Ferrite", "DevModee"],
             vencord_equivalent: Some("TextReplace"),
             default_enabled: false,
         }

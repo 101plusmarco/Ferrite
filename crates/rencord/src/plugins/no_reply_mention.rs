@@ -18,8 +18,8 @@ impl Plugin for NoReplyMention {
         PluginMeta {
             id: "NoReplyMention",
             name: "NoReplyMention",
-            description: "Disables reply pings by default when replying to messages.",
-            authors: &["Ferrite"],
+            description: "Replies start with \"@\" off, so they don't ping the author unless you turn it on.",
+            authors: &["Ferrite", "DevModee"],
             vencord_equivalent: Some("NoReplyMention"),
             default_enabled: false,
         }

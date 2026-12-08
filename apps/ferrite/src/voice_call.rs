@@ -19,6 +19,12 @@ const PING_HISTORY: usize = 60;
 const GRAPH_WINDOW: Duration = Duration::from_secs(300);
 /// Discord's "connected" green (also the speaking ring).
 pub const VOICE_GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
+/// The Voice Connected box over the account row, as Discord's (.container_9U6LUN
+/// with enlarged targets): 6 px on top, the status and channel lines, a gap,
+/// the 32 px call buttons, then 12 px down to the separator.
+pub const VOICE_PANEL_H: f32 = 6.0 + 44.0 + 7.0 + 32.0 + 12.0;
+/// The line Rencord's CallTimer adds under the channel in the Voice Connected panel.
+pub const CALL_TIMER_LINE: f32 = 16.0;
 const VOICE_YELLOW: Color32 = Color32::from_rgb(0xf0, 0xb2, 0x32);
 const VOICE_RED: Color32 = Color32::from_rgb(0xf2, 0x3f, 0x43);
 /// Segoe Fluent Icons used by the voice UI.
@@ -144,7 +150,7 @@ fn permanent_failure(reason: &str) -> bool {
 /// A permanent failure, said the way a person reads it.
 fn explain_failure(reason: &str) -> String {
     if reason.contains("encryption was not negotiated") || reason.contains("encryption downgrade") {
-        "this channel isn't running end-to-end encryption (someone in it, often a bot, doesn't support it). Ferrite only joins encrypted calls.".into()
+        crate::i18n::tr("this channel isn't running end-to-end encryption (someone in it, often a bot, doesn't support it). Ferrite only joins encrypted calls.").into()
     } else {
         reason.to_string()
     }
@@ -289,7 +295,7 @@ pub struct VoiceUi {
 
 impl VoiceUi {
     fn path() -> Option<std::path::PathBuf> {
-        directories::ProjectDirs::from("dev", "Ferrite", "Ferrite").map(|d| d.config_dir().join("voice.json"))
+        crate::paths::config_dir().map(|d| d.join("voice.json"))
     }
 
     /// Saved preferences, applied to the voice engine at once.
@@ -354,15 +360,15 @@ impl VoiceUi {
         let list = self.devices.as_ref();
         match id {
             None => match list.and_then(|d| if input { d.default_input.clone() } else { d.default_output.clone() }) {
-                Some(default) => format!("System Default – {default}"),
-                None => "System Default".into(),
+                Some(default) => crate::i18n::trf("System Default – {name}", &[("name", &default)]),
+                None => crate::i18n::tr("System Default").into(),
             },
             Some(id) => {
                 let devices = list.map(|d| if input { &d.inputs } else { &d.outputs });
                 match devices.and_then(|l| l.iter().find(|d| d.id == *id)) {
                     Some(d) => d.name.clone(),
-                    None if list.is_some() => format!("{} (disconnected)", name.as_deref().unwrap_or("Unknown device")),
-                    None => name.clone().unwrap_or_else(|| "Unknown device".into()),
+                    None if list.is_some() => crate::i18n::trf("{name} (disconnected)", &[("name", &name.as_deref().unwrap_or(crate::i18n::tr("Unknown device")))]),
+                    None => name.clone().unwrap_or_else(|| crate::i18n::tr("Unknown device").into()),
                 }
             }
         }
@@ -375,7 +381,7 @@ impl VoiceUi {
         let mut out = vec![DeviceChoice {
             id: None,
             name: None,
-            label: default_name.map_or_else(|| "System Default".into(), |n| format!("System Default – {n}")),
+            label: default_name.map_or_else(|| crate::i18n::tr("System Default").into(), |n| crate::i18n::trf("System Default – {name}", &[("name", &n)])),
             selected: current.is_none(),
         }];
         if let Some(d) = &self.devices {
@@ -499,7 +505,7 @@ impl RustCord {
             return;
         }
         if self.demo {
-            self.toast("Voice needs a real account (this is the demo).", true);
+            self.toast(crate::i18n::tr("Voice needs a real account (this is the demo)."), true);
             return;
         }
         let running = self.calls.contains_key(&channel) || self.store.voice.get(&channel).is_some_and(|l| !l.is_empty());
@@ -551,10 +557,37 @@ impl RustCord {
     /// call sounds going: "ringing" while someone calls us, "calling" while we wait alone
     /// in a call that still rings somebody. Cheap; runs every frame.
     pub fn calls_tick(&mut self) {
-        // Developer aid for screenshots: RUSTCORD_DEV_CALL=incoming | outgoing pretends
-        // the open DM has a call that rings us / the other person. Nothing is sent.
+        // Developer aid for screenshots: RUSTCORD_DEV_CALL=connected shows the Voice
+        // Connected panel as if you were in a call in the open channel; incoming |
+        // outgoing pretends the open DM has a call that rings you / the other person.
+        // Nothing is sent, and joins stay blocked.
+        if let (Ok("connected"), None, Some(channel)) = (crate::diagnostics::dev_var("RUSTCORD_DEV_CALL").as_deref(), self.voice.as_ref(), self.current_channel) {
+            let now = Instant::now();
+            self.voice = Some(VoiceSession {
+                guild: self.current_guild,
+                channel,
+                gen: next_gen(),
+                joined_at: now,
+                attempt: 0,
+                rejoin: None,
+                leave_pending: false,
+                up_since: Some(now),
+                session_id: None,
+                server: None,
+                started: true,
+                connected: true,
+                ping: Some(30),
+                speaking: HashSet::new(),
+                pings: VecDeque::new(),
+                stats_open: false,
+                connected_at: Some(now),
+                phase: "",
+                gateway_session: None,
+                bitrate_sent: None,
+            });
+        }
         if let (Ok(kind), Some(channel), Some(me)) = (crate::diagnostics::dev_var("RUSTCORD_DEV_CALL"), self.current_channel.filter(|_| self.current_guild.is_none()), self.store.me_id()) {
-            if !self.calls.contains_key(&channel) && !self.dismissed_calls.contains(&channel) {
+            if kind != "connected" && !self.calls.contains_key(&channel) && !self.dismissed_calls.contains(&channel) {
                 let other = self.store.channels.get(&channel).and_then(|c| c.recipients.first().map(|u| u.id));
                 let ringing = if kind == "incoming" { vec![me] } else { other.into_iter().collect() };
                 self.calls.insert(channel, DmCall { ringing });
@@ -596,14 +629,14 @@ impl RustCord {
                     }
                     Err(e) => {
                         log::warn!("call: Discord refused the call in {channel}: {e}");
-                        self.toast(format!("You can't call this person: {e}"), true);
+                        self.toast(crate::i18n::trf("You can't call this person: {e}", &[("e", &e)]), true);
                     }
                 }
             }
         }
         if let Some(Err(e)) = self.api_take("call-ring") {
             log::warn!("call: ringing failed: {e}");
-            self.toast(format!("Couldn't ring: {e}"), true);
+            self.toast(crate::i18n::trf("Couldn't ring: {e}", &[("e", &e)]), true);
         }
         if let Some(Err(e)) = self.api_take("call-stop-ringing") {
             log::warn!("call: declining failed: {e}");
@@ -690,9 +723,11 @@ impl RustCord {
             return;
         }
         if self.demo {
-            self.toast("Voice needs a real account (this is the demo).", true);
+            self.toast(crate::i18n::tr("Voice needs a real account (this is the demo)."), true);
             return;
         }
+        // (Picking a voice channel is using Discord, for being away.)
+        crate::presence::active();
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         if self.voice.as_ref().is_some_and(|v| v.channel == channel) {
             self.open_call_view();
@@ -734,7 +769,7 @@ impl RustCord {
             self.backend.send(Command::VoiceUserVolume { user: Id(user), volume: self.voice_ui.playback_gain(Id(user)) });
         }
         log::info!("voice: joining channel {channel} (mute {} deaf {})", self.self_mute, self.self_deaf);
-        self.backend.send(Command::VoiceState { guild, channel: Some(channel), mute: self.self_mute, deaf: self.self_deaf });
+        self.backend.send(Command::VoiceState { guild, channel: Some(channel), mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
     }
 
     /// Show the call we're in: the voice channel's page (a DM call shows the DM).
@@ -750,19 +785,37 @@ impl RustCord {
         self.camera.clear();
         self.end_streams();
         let Some(v) = self.voice.take() else { return };
+        if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
+            return;
+        }
+        // (Leaving one is too.)
+        crate::presence::active();
         log::info!("voice: leaving channel {}", v.channel);
         self.voice_cue(crate::audio::Cue::Leave);
         self.backend.send(Command::VoiceDisconnect);
-        self.backend.send(Command::VoiceState { guild: v.guild, channel: None, mute: self.self_mute, deaf: self.self_deaf });
+        self.backend.send(Command::VoiceState { guild: v.guild, channel: None, mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
     }
 
     /// Mute / deafen changed in the user panel.
     pub fn voice_mute_changed(&mut self) {
+        // Kept for the next start, also outside a call.
+        if (self.prefs.self_mute, self.prefs.self_deaf) != (self.self_mute, self.self_deaf) {
+            self.prefs.self_mute = self.self_mute;
+            self.prefs.self_deaf = self.self_deaf;
+            self.save_prefs();
+        }
         if self.voice.is_some() {
             // Deafening mutes too, as in Discord's own voice states.
             log::info!("voice: self mute {} deaf {}", self.self_mute || self.self_deaf, self.self_deaf);
             self.backend.send(Command::VoiceSelfState { mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
         }
+    }
+
+    /// A moderator's Server Mute / Server Deafen on you in the call you're in:
+    /// (muted, deafened). Discord shows them on your own buttons too.
+    pub fn server_muted_me(&self) -> (bool, bool) {
+        let f = self.voice.as_ref().zip(self.store.me_id()).map(|(v, me)| self.store.voice_flags_in(v.channel, me)).unwrap_or_default();
+        (f.server_mute || f.server_deaf, f.server_deaf)
     }
 
     /// The mic button (user panel, call view): unmuting while deafened
@@ -804,7 +857,7 @@ impl RustCord {
                         self.backend.send(Command::VoiceDisconnect);
                         self.voice = None;
                         self.camera.clear();
-                        self.toast("You joined voice on another device.", false);
+                        self.toast(crate::i18n::tr("You joined voice on another device."), false);
                     }
                     return;
                 }
@@ -887,7 +940,7 @@ impl RustCord {
         let Some(v) = self.voice.as_mut() else { return };
         if v.attempt >= REJOIN_BACKOFF.len() {
             log::warn!("voice: giving up after {} rejoins: {why}", v.attempt);
-            self.toast(format!("Couldn't reconnect to voice: {why}"), true);
+            self.toast(crate::i18n::trf("Couldn't reconnect to voice: {why}", &[("why", &why)]), true);
             self.leave_voice();
             return;
         }
@@ -908,7 +961,7 @@ impl RustCord {
         // Streams ride on the call: they end with it (rejoin, then share again).
         if streaming {
             self.end_streams();
-            self.toast("Voice reconnecting: the stream stopped.", false);
+            self.toast(crate::i18n::tr("Voice reconnecting: the stream stopped."), false);
         }
     }
 
@@ -932,7 +985,7 @@ impl RustCord {
                 v.attempt = v.attempt.saturating_sub(1);
                 v.gateway_session = self.store.session_id.clone();
             }
-            self.schedule_rejoin("the connection to Discord was renewed".into());
+            self.schedule_rejoin(crate::i18n::tr("the connection to Discord was renewed").into());
         }
     }
 
@@ -957,7 +1010,7 @@ impl RustCord {
                     None if now >= r.due => {
                         r.left_at = Some(now);
                         v.leave_pending = true;
-                        self.backend.send(Command::VoiceState { guild: v.guild, channel: None, mute: self.self_mute, deaf: self.self_deaf });
+                        self.backend.send(Command::VoiceState { guild: v.guild, channel: None, mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
                         wake = Some(Duration::from_millis(200));
                     }
                     None => wake = Some(r.due - now),
@@ -965,7 +1018,7 @@ impl RustCord {
                         log::info!("voice: rejoining ({})", r.why);
                         v.rejoin = None;
                         v.joined_at = now;
-                        self.backend.send(Command::VoiceState { guild: v.guild, channel: Some(v.channel), mute: self.self_mute, deaf: self.self_deaf });
+                        self.backend.send(Command::VoiceState { guild: v.guild, channel: Some(v.channel), mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
                         wake = Some(Duration::from_millis(500));
                     }
                     Some(_) => wake = Some(Duration::from_millis(200)),
@@ -982,9 +1035,9 @@ impl RustCord {
         }
         if timed_out {
             let why = match self.voice.as_ref() {
-                Some(v) if v.session_id.is_none() => "Discord didn't answer the join (no permission, or the channel is full?)",
-                Some(v) if v.server.is_none() => "Discord didn't assign a voice server",
-                _ => "the voice server didn't answer",
+                Some(v) if v.session_id.is_none() => crate::i18n::tr("Discord didn't answer the join (no permission, or the channel is full?)"),
+                Some(v) if v.server.is_none() => crate::i18n::tr("Discord didn't assign a voice server"),
+                _ => crate::i18n::tr("the voice server didn't answer"),
             };
             self.schedule_rejoin(why.to_string());
             wake = Some(Duration::from_millis(500));
@@ -1012,6 +1065,10 @@ impl RustCord {
                 }
             }
             voice::VoiceEvent::Speaking { user_id, speaking } => {
+                // (Talking in a call is using Discord, for being away.)
+                if speaking && self.store.me_id().is_some_and(|me| me.0 == user_id) {
+                    crate::presence::active();
+                }
                 if speaking {
                     v.speaking.insert(user_id);
                 } else {
@@ -1050,15 +1107,15 @@ impl RustCord {
                         self.voice = None;
                         self.camera.clear();
                         self.voice_cue(crate::audio::Cue::Leave);
-                        self.toast(format!("Voice disconnected: {r}"), true);
+                        self.toast(crate::i18n::trf("Voice disconnected: {r}", &[("r", &r)]), true);
                         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
-                        self.backend.send(Command::VoiceState { guild, channel: None, mute: self.self_mute, deaf: self.self_deaf });
+                        self.backend.send(Command::VoiceState { guild, channel: None, mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
                     }
                     // A failure that a rejoin can't fix (the channel can't be joined the way
                     // RustCord joins calls): say so at once instead of retrying for a minute.
                     Some(r) if permanent_failure(&r) => {
                         log::warn!("voice: not retrying: {r}");
-                        self.toast(format!("Couldn't join voice: {}", explain_failure(&r)), true);
+                        self.toast(crate::i18n::trf("Couldn't join voice: {why}", &[("why", &explain_failure(&r))]), true);
                         self.leave_voice();
                     }
                     // Everything else (server restart, timeouts, network change…): rejoin.
@@ -1073,11 +1130,20 @@ impl RustCord {
         self.voice.as_ref().is_some_and(|v| v.speaking.contains(&user.0))
     }
 
+    /// When Rencord's CallTimer counts from: the call's connection, while
+    /// it's up and the plugin is on (the panel is a line taller then).
+    pub fn call_timer_since(&self) -> Option<Instant> {
+        self.rencord.enabled(rencord::plugins::ui_plugins::CALL_TIMER_ID)?;
+        self.voice.as_ref().filter(|v| v.connected)?.connected_at
+    }
+
     /// Discord's "Voice Connected" box: status (hover for the ping, click for
     /// the connection stats), channel / server (click for the call view),
     /// voice isolation and disconnect. Returns true if it drew something.
+    /// The rows stack with no gaps of their own: [`VOICE_PANEL_H`] adds them up.
     pub fn voice_panel(&mut self, ui: &mut Ui, t: &Theme) -> bool {
         let Some(v) = self.voice.as_ref() else { return false };
+        ui.spacing_mut().item_spacing.y = 0.0;
         let (connected, ping, stats_open) = (v.connected, v.ping, v.stats_open);
         let rejoining = v.rejoin.is_some() || v.attempt > 0 && !connected;
         let channel = self.store.channels.get(&v.channel).map(crate::store::Store::channel_label).unwrap_or_default();
@@ -1089,13 +1155,13 @@ impl RustCord {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
         let phase = v.phase;
         let (label, color) = if connected {
-            ("Voice Connected", ping_color(ping))
+            (crate::i18n::tr("Voice Connected"), ping_color(ping))
         } else if rejoining {
-            ("Reconnecting…", VOICE_YELLOW)
+            (crate::i18n::tr("Reconnecting…"), VOICE_YELLOW)
         } else if phase == "securing" {
-            ("Securing…", VOICE_YELLOW)
+            (crate::i18n::tr("Securing…"), VOICE_YELLOW)
         } else {
-            ("RTC Connecting…", VOICE_YELLOW)
+            (crate::i18n::tr("RTC Connecting…"), VOICE_YELLOW)
         };
         let bold = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
         let label_w = ui.painter().layout_no_wrap(label.into(), bold.clone(), color).size().x;
@@ -1106,9 +1172,14 @@ impl RustCord {
         }
         ui.painter().text(pos2(status.left() + 12.0, status.center().y), Align2::CENTER_CENTER, SIGNAL, icon_font(13.0), color);
         ui.painter().text(pos2(status.left() + 24.0, status.center().y), Align2::LEFT_CENTER, label, bold, color);
+        // Rencord's CallTimer (Vencord's): how long you've been in the call,
+        // on a line of its own under the channel.
+        let call_time = self.call_timer_since().zip(self.rencord.enabled(rencord::plugins::ui_plugins::CALL_TIMER_ID)).map(|(at, p)| {
+            rencord::plugins::ui_plugins::call_time(at.elapsed().as_secs(), p.settings.text("format") == "human")
+        });
         let tip = match ping {
             Some(ms) => format!("{ms} ms"),
-            None => "Measuring ping…".into(),
+            None => crate::i18n::tr("Measuring ping…").into(),
         };
         let sresp = if stats_open { sresp } else { sresp.on_hover_text(tip) };
         let toggle_stats = sresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
@@ -1121,7 +1192,7 @@ impl RustCord {
         if lresp.hovered() {
             p.hline(text.x_range(), text.bottom() - 1.0, Stroke::new(1.0_f32, fg));
         }
-        let open_view = lresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open the call").clicked();
+        let open_view = lresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Open the call")).clicked();
         // Voice isolation, then hang up.
         let iso_on = self.voice_ui.prefs.voice_isolation;
         let iso = Rect::from_center_size(pos2(rect.right() - 52.0, rect.center().y), vec2(32.0, 32.0));
@@ -1144,13 +1215,18 @@ impl RustCord {
             ui.painter().rect_filled(hang, 6.0, t.bg_hover);
         }
         ui.painter().text(hang.center(), Align2::CENTER_CENTER, HANG_UP, icon_font(17.0), if resp.hovered() { t.header_primary } else { t.interactive_normal });
-        if resp.on_hover_text("Disconnect").clicked() {
+        if resp.on_hover_text(crate::i18n::tr("Disconnect")).clicked() {
             self.leave_voice();
             return true;
         }
+        if let Some(time) = call_time {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), CALL_TIMER_LINE), Sense::hover());
+            ui.painter().text(pos2(row.left() + 6.0, row.center().y), Align2::LEFT_CENTER, format!("Connected for {time}"), FontId::monospace(12.0), t.text_muted);
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         // Discord's row of call buttons under it: camera, Share Your Screen and the
         // Soundboard (Activities aren't in RustCord, so they aren't shown).
-        ui.add_space(4.0);
+        ui.add_space(7.0);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
         let w = (row.width() - 16.0) / 3.0;
         let cam = Rect::from_min_size(row.min, vec2(w, 32.0));
@@ -1163,7 +1239,7 @@ impl RustCord {
         let fg = if cam_on { Color32::WHITE } else if cam_ready { t.header_primary } else { t.text_muted };
         ui.painter().text(cam.center(), Align2::CENTER_CENTER, crate::camera::CAMERA, icon_font(18.0), fg);
         let tip = if cam_on { "Turn Off Camera" } else if self.camera.pending { "Starting your camera…" } else if cam_ready { "Turn On Camera" } else { "Turn On Camera (once you're connected)" };
-        let camera_clicked = cr.on_hover_text(tip).clicked() && cam_ready;
+        let camera_clicked = cr.on_hover_text(crate::i18n::tr(tip)).clicked() && cam_ready;
         let live = self.go_live.is_some();
         let can_share = live || self.can_go_live();
         let share = Rect::from_min_size(pos2(cam.right() + 8.0, row.top()), vec2(w, 32.0));
@@ -1174,7 +1250,7 @@ impl RustCord {
         let fg = if live { Color32::WHITE } else if can_share { t.header_primary } else { t.text_muted };
         ui.painter().text(share.center(), Align2::CENTER_CENTER, crate::golive::SCREEN, icon_font(18.0), fg);
         let tip = if live { "Stop Streaming" } else if can_share { "Share Your Screen" } else { "Share Your Screen (once you're connected)" };
-        let share_clicked = sr.on_hover_text(tip).clicked();
+        let share_clicked = sr.on_hover_text(crate::i18n::tr(tip)).clicked();
         let sb = Rect::from_min_size(pos2(share.right() + 8.0, row.top()), vec2(w, 32.0));
         let br = ui.interact(sb, egui::Id::new("voice_panel_soundboard"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let sb_open = self.soundboard_open();
@@ -1182,7 +1258,7 @@ impl RustCord {
         ui.painter().rect_stroke(sb, 8.0, Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));
         ui.painter().text(sb.center(), Align2::CENTER_CENTER, crate::ui::soundboard::SOUNDBOARD, icon_font(18.0), t.header_primary);
         self.soundboard_anchor(sb);
-        if br.on_hover_text("Open Soundboard").clicked() {
+        if br.on_hover_text(crate::i18n::tr("Open Soundboard")).clicked() {
             self.toggle_soundboard(sb);
         }
         if share_clicked {
@@ -1238,27 +1314,27 @@ impl RustCord {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ping_graph(ui, t, &pings);
                         ui.add_space(10.0);
-                        let title = server.unwrap_or_else(|| "Voice server".into());
+                        let title = server.unwrap_or_else(|| crate::i18n::tr("Voice server").into());
                         ui.label(RichText::new(title).font(FontId::new(15.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
                         ui.add_space(2.0);
                         let ms = |v: Option<u64>| v.map_or_else(|| "–".to_string(), |v| format!("{v} ms"));
-                        for (name, value) in [("Average ping", ms(average)), ("Last ping", ms(last.map(u64::from)))] {
+                        for (name, value) in [(crate::i18n::tr("Average ping"), ms(average)), (crate::i18n::tr("Last ping"), ms(last.map(u64::from)))] {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
-                                ui.label(RichText::new(format!("{name}:")).size(13.0).color(t.text_muted));
+                                ui.label(RichText::new(crate::i18n::trf("{name}:", &[("name", &name)])).size(13.0).color(t.text_muted));
                                 ui.label(RichText::new(value).size(13.0).color(t.text_normal));
                             });
                         }
                         ui.add_space(6.0);
-                        ui.add(egui::Label::new(RichText::new("You may notice delayed audio at 250 ms or higher. If it doesn't settle, disconnect and join again.").size(12.0).color(t.text_muted)).wrap());
+                        ui.add(egui::Label::new(RichText::new(crate::i18n::tr("You may notice delayed audio at 250 ms or higher. If it doesn't settle, disconnect and join again.")).size(12.0).color(t.text_muted)).wrap());
                         ui.add_space(8.0);
                         let y = ui.cursor().top();
                         ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, t.border_subtle));
                         ui.add_space(8.0);
                         let (glyph_color, title, sub) = if connected {
-                            (VOICE_GREEN, "Secure Connection", "End-to-end encrypted (DAVE): only people in the call can hear it.")
+                            (VOICE_GREEN, crate::i18n::tr("Secure Connection"), crate::i18n::tr("End-to-end encrypted (DAVE): only people in the call can hear it."))
                         } else {
-                            (t.text_muted, "Securing connection…", "Setting up end-to-end encryption (DAVE).")
+                            (t.text_muted, crate::i18n::tr("Securing connection…"), crate::i18n::tr("Setting up end-to-end encryption (DAVE)."))
                         };
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
@@ -1322,7 +1398,7 @@ fn ping_graph(ui: &mut Ui, t: &Theme, pings: &[(Instant, u32)]) {
         .collect();
     match points.len() {
         0 => {
-            p.text(plot.center(), Align2::CENTER_CENTER, "Measuring…", FontId::proportional(12.0), t.text_muted);
+            p.text(plot.center(), Align2::CENTER_CENTER, crate::i18n::tr("Measuring…"), FontId::proportional(12.0), t.text_muted);
         }
         1 => {
             p.circle_filled(points[0], 3.0, VOICE_GREEN);

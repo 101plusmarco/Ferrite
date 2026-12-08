@@ -86,7 +86,7 @@ pub use ogg_opus::{compute_waveform, decode_ogg_opus, decode_ogg_opus_max, encod
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,
-    set_audio_settings, set_push_to_talk, set_video_hardware_acceleration,
+    set_audio_settings, set_macos_cameras, set_push_to_talk, set_video_hardware_acceleration,
 };
 
 /// The browser user agent voice sockets open with (the app's, set once at
@@ -264,7 +264,22 @@ impl VoiceHandle {
         on_event: impl Fn(VoiceEvent) + Send + Sync + 'static,
     ) -> VoiceHandle {
         let url = transport::endpoint(&cfg.endpoint);
-        Self::start(cfg, url, &rt, Arc::new(on_event))
+        Self::start(cfg, url, &rt, Arc::new(on_event), Arc::default())
+    }
+
+    /// `connect` in place of this call, which is disconnected first: Discord moved the
+    /// call to another voice server (a failover, or a new region for the channel).
+    /// Streams watched through this call keep running, so their audio plays through the
+    /// new call.
+    pub fn reconnect(
+        &self,
+        cfg: VoiceConfig,
+        rt: tokio::runtime::Handle,
+        on_event: impl Fn(VoiceEvent) + Send + Sync + 'static,
+    ) -> VoiceHandle {
+        self.disconnect();
+        let url = transport::endpoint(&cfg.endpoint);
+        Self::start(cfg, url, &rt, Arc::new(on_event), self.shared.streams.clone())
     }
 
     /// Stop sending (the media loop sends trailing silence and `speaking: 0`).
@@ -309,6 +324,7 @@ impl VoiceHandle {
         url: Result<String, &'static str>,
         rt: &tokio::runtime::Handle,
         on_event: Callback,
+        streams: Arc<stream_mix::StreamMix>,
     ) -> VoiceHandle {
         // Sixteen frames (320 ms) each way: a media thread that wakes late (a game using
         // every core) catches up from these queues instead of losing speech.
@@ -331,7 +347,7 @@ impl VoiceHandle {
                 audio: Mutex::new(audio),
                 failure,
                 identity: crypto::Identity::generate(),
-                streams: Arc::default(),
+                streams,
                 camera: Mutex::new(camera_send),
                 feeds: Arc::default(),
             }
@@ -492,17 +508,21 @@ pub struct CameraDevice {
 }
 
 /// Connected cameras (blocking, tens of milliseconds; call it off the UI thread).
-/// Windows only; elsewhere the list is empty.
+/// Windows, and macOS once [`set_macos_cameras`] turns them on; elsewhere the list is
+/// empty.
 pub fn cameras() -> Vec<CameraDevice> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
+        if !settings::cameras_enabled() {
+            return Vec::new();
+        }
         screen::camera::devices()
             .unwrap_or_default()
             .into_iter()
             .map(|device| CameraDevice { id: screen::SourceId::Camera(device.id).encode(), name: device.name })
             .collect()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     Vec::new()
 }
 
@@ -567,8 +587,11 @@ impl Camera {
     /// Blocking (opening a camera takes up to a second): call it off the UI thread.
     /// `wake` is called (from any thread) when a new preview picture is ready.
     pub fn open(device: &str, wake: impl Fn() + Send + Sync + 'static) -> Result<Camera, String> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
+            if !settings::cameras_enabled() {
+                return Err("Cameras on macOS are experimental and turned off".into());
+            }
             let source = screen::SourceId::parse(device).ok_or("Unknown camera")?;
             let screen::SourceId::Camera(id) = source else { return Err("Unknown camera".into()) };
             let size = screen::camera::size(id, (1280, 720))?;
@@ -580,10 +603,10 @@ impl Camera {
             let (worker, video) = screen::Worker::start(settings, preview.clone(), preview_wanted.clone())?;
             Ok(Camera { _worker: worker, preview, preview_wanted, video: Mutex::new(Some(video)) })
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let _ = (device, wake);
-            Err("Cameras are available on Windows only".into())
+            Err("Cameras are available on Windows and macOS only".into())
         }
     }
     /// The latest picture (cheap: a shared picture), at most 15 new ones per second and
@@ -899,8 +922,9 @@ impl VoiceHandle {
     /// Go Live: capture `source`, encode H.264 (Media Foundation hardware encoder, OpenH264
     /// fallback) and send it on a second voice connection that shares this call's DAVE
     /// identity. `with_audio` also sends what this computer plays, except RustCord itself
-    /// (process loopback: Windows 11 or Server 2022, build 20348+; on older Windows the
-    /// share continues without audio). `wake` is called (from any thread) when a new preview frame
+    /// (process loopback: Windows build 20348+ leaves out RustCord's process tree, Windows 10
+    /// from version 2004 captures every other application and mixes them; on older Windows
+    /// the share continues without audio). `wake` is called (from any thread) when a new preview frame
     /// is ready. Returns at once; failures arrive as `StreamEvent::Disconnected`.
     #[allow(clippy::too_many_arguments)] // The documented public API.
     pub fn start_stream(
@@ -1181,6 +1205,7 @@ mod tests {
             Ok(format!("ws://{address}")),
             runtime.handle(),
             callback,
+            Arc::default(),
         );
         assert_eq!(
             next_outcome(&events, Duration::from_secs(20)),
@@ -1204,6 +1229,7 @@ mod tests {
             Ok(format!("ws://{address}")),
             runtime.handle(),
             callback,
+            Arc::default(),
         );
         let _socket = listener.accept().unwrap();
         handle.disconnect();
@@ -1227,6 +1253,7 @@ mod tests {
             Ok(format!("ws://{address}")),
             runtime.handle(),
             callback,
+            Arc::default(),
         );
         let _socket = listener.accept().unwrap();
         drop(handle);
@@ -1403,6 +1430,44 @@ mod tests {
         );
         drop(watch);
         assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    /// Discord moving the call to another voice server replaces the call, not the streams
+    /// being watched: their audio plays through the new call until they stop.
+    #[test]
+    fn a_watched_stream_plays_through_the_call_that_replaces_its_call() {
+        let runtime = runtime();
+        let (old, _controls) = idle_handle();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (callback, events) = collector();
+        let watch = old.watch_at(
+            stream_config("unused"),
+            Ok(format!("ws://{address}")),
+            runtime.handle(),
+            || {},
+            move |event| callback(event),
+        );
+        let _socket = listener.accept().unwrap();
+        let (voice_callback, _voice_events) = collector();
+        let new = old.reconnect(
+            config("evil.example.com:443"),
+            runtime.handle().clone(),
+            move |event| voice_callback(event),
+        );
+        assert!(!old.shared.running(), "the old call was disconnected");
+        assert!(
+            Arc::ptr_eq(&old.shared.streams, &new.shared.streams),
+            "the new call mixes the old call's watched streams"
+        );
+        assert_eq!(new.shared.streams.inputs(), 1);
+        // Stopping the watch takes its audio out of the new call's mix.
+        watch.stop();
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(10)).unwrap(),
+            StreamEvent::Disconnected { reason: None }
+        );
+        assert_eq!(new.shared.streams.inputs(), 0);
     }
 
     #[test]

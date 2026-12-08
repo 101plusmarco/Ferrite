@@ -65,6 +65,10 @@ const WINDOWS_PASSKEY_SCRIPT: &str = r#"(() => {
   const post = kind => msg => { try { window.ipc.postMessage(kind + cap + String(msg).slice(0, 300)); } catch {} };
   const diag = post("diag:");
   const note = post("note:");
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+    window.ipc.postMessage("env:" + cap + JSON.stringify({ languages: [...navigator.languages], zone }));
+  } catch {}
   if (window.PublicKeyCredential) {
     try { PublicKeyCredential.isConditionalMediationAvailable = () => Promise.resolve(false); } catch {}
     const caps = PublicKeyCredential.getClientCapabilities;
@@ -181,7 +185,7 @@ impl LoginView {
         let (send_note, notes) = sync_channel(16);
         let (send_link, links) = sync_channel(8);
         let capability: String = (0..32).map(|_| format!("{:02x}", rand::random::<u8>())).collect::<String>() + ":";
-        let (diag_prefix, note_prefix) = (format!("diag:{capability}"), format!("note:{capability}"));
+        let (diag_prefix, note_prefix, env_prefix) = (format!("diag:{capability}"), format!("note:{capability}"), format!("env:{capability}"));
         #[cfg(windows)]
         let script = WINDOWS_PASSKEY_SCRIPT.replace("__RUSTCORD_LOGIN_CAPABILITY__", &capability);
         #[cfg(not(windows))]
@@ -233,6 +237,9 @@ impl LoginView {
                 let body = request.body();
                 if let Some(message) = body.strip_prefix(&diag_prefix) {
                     log::info!("login page: {message}");
+                } else if let Some(env) = body.strip_prefix(&env_prefix) {
+                    // (Taken here, before the token that follows it is.)
+                    crate::browser_locale::from_login_page(env);
                 } else if let Some(message) = body.strip_prefix(&note_prefix) {
                     log::warn!("login page: {message}");
                     let _ = send_note.try_send(message.to_string());
